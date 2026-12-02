@@ -2,7 +2,7 @@
 
 use crate::cli::MotionMode;
 use crate::ffmpeg::RawFrame;
-use crate::model::{GopStats, Scene, SeriesPoint};
+use crate::model::{FrameSize, GopStats, Scene, SeriesPoint};
 
 #[derive(Debug, Clone)]
 pub struct Frame {
@@ -245,6 +245,32 @@ pub fn series(frames: &[Frame], max_points: usize) -> Vec<SeriesPoint> {
         .collect()
 }
 
+/// Per-frame compressed sizes; when downsampled each bucket keeps its largest
+/// frame so I-frame spikes survive.
+pub fn frame_sizes(frames: &[Frame], max_points: usize) -> Vec<FrameSize> {
+    let sized: Vec<&Frame> = frames.iter().filter(|f| f.bits.is_some()).collect();
+    if sized.is_empty() {
+        return Vec::new();
+    }
+    let bucket = sized.len().div_ceil(max_points.max(1)).max(1);
+    sized
+        .chunks(bucket)
+        .map(|c| {
+            let f = c.iter().max_by_key(|f| f.bits.unwrap_or(0)).unwrap();
+            let pict = if matches!(f.pict, 'I' | 'P' | 'B') {
+                f.pict
+            } else {
+                '?'
+            };
+            FrameSize {
+                t_s: round(f.t, 4),
+                bytes: f.bits.unwrap_or(0) / 8,
+                pict_type: pict.to_string(),
+            }
+        })
+        .collect()
+}
+
 /// Split the analysed window into scenes at frames whose score >= threshold.
 pub fn scenes(frames: &[Frame], threshold: f64) -> Vec<Scene> {
     let Some(last) = frames.last() else {
@@ -347,6 +373,8 @@ mod tests {
         assert!((s[1].start_s - 1.6).abs() < 1e-9);
         assert!((s[2].end_s - 4.0).abs() < 1e-9);
         assert_eq!(s[1].peak_motion, 1.0); // cut spike excluded
+        let fs = frame_sizes(&f, 30);
+        assert!(fs.len() <= 30 && fs[0].bytes == 1000);
         let ser = series(&f, 30);
         assert!(ser.len() <= 30);
         assert!((ser[0].bitrate_kbps - 200.0).abs() < 1e-6);

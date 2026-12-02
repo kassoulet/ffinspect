@@ -6,7 +6,12 @@ self-contained HTML report (inline CSS/JS, data embedded as
 
 - **Codecs & GOP** – stream specs, I/P/B counts, keyframe interval stats
 - **Motion timeline** – canvas plot with p50/p90/max, bitrate overlay, scene-cut markers, I-frame ticks, hover readout
+- **Frame size timeline** – per-frame compressed size coloured by I/P/B, linear or log scale
+- **Audio waveform** – min/max/RMS envelope of the first audio stream with peak and RMS dBFS
 - **Scene cuts** – proportional segment strip + sortable table, optional JPEG thumbnails
+
+All timelines share one time axis and a synchronized hover cursor. Sections
+without data (e.g. motion for an audio-only file) are hidden.
 
 ```sh
 cargo build --release
@@ -27,6 +32,7 @@ Override the binaries with `FFINSPECT_FFMPEG` / `FFINSPECT_FFPROBE`.
 | probe | `ffprobe -show_format -show_streams` | file + stream table |
 | packets | `ffprobe -show_entries packet=pts_time,size` | demux only; per-frame bitrate; runs concurrently with the decode pass |
 | analysis | one `ffmpeg … -f null -` pass | `select` (scene score) → `trim` → `showinfo` → motion filter → `metadata=print`, parsed from stderr |
+| audio | `ffmpeg -map 0:a -ac 1 -ar 8000 -f s16le -` | streamed into ≈`--max-points` min/max/RMS buckets; concurrent with video |
 | thumbs | `ffmpeg -ss T -frames:v 1 -c:v mjpeg` per scene | parallel over `--jobs` workers |
 
 Windows (`-s`/`-d`) seek with 5 s of pre-roll and are cut exactly with `trim`
@@ -53,3 +59,28 @@ only report that the side data exists). So the vectors are rendered, and the
 uniformly scrolled `testsrc` (`ME_CALIBRATION` in `src/analysis.rs`). It reads
 0 on a static picture and is monotonic in motion. Treat it as an index rather
 than an exact measurement, especially above ~6 px/frame at 320 px analysis width.
+
+## JSON extensions
+
+Besides the documented schema, the payload carries two additive fields:
+
+- `frame_sizes`: `[{t_s, bytes, pict_type}]`, one per frame, or the largest
+  frame per bucket when there are more frames than `--max-points`
+- `audio`: `{stream_index, t0_s, dt_s, min[], max[], rms[]}` normalized to
+  full scale, or `null` without an audio stream
+
+## Tests and sample media
+
+```sh
+scripts/smoke-test.sh target/release/ffinspect   # synthetic clip, run in CI on Linux/macOS/Windows
+git submodule update --init --depth 1            # optional real-world samples (~300 MB)
+scripts/sample-reports.sh                        # reports for every sample video into demo/
+```
+
+The submodules are the test media of two open-source projects:
+[`mediaelement/mediaelement-files`](https://github.com/mediaelement/mediaelement-files)
+(MediaElement.js: Big Buck Bunny and other clips as H.264 MP4, VP8 WebM, Theora OGV
+and FLV) and [`imageio/test_images`](https://github.com/imageio/test_images)
+(imageio: short MP4 and WebM clips). FFmpeg's own
+[FATE suite](https://fate-suite.ffmpeg.org/) is the most comprehensive sample set,
+but it is distributed over rsync/HTTP, not git, so it isn't included as a submodule.

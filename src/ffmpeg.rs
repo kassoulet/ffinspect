@@ -11,6 +11,9 @@ use crate::cli::MotionMode;
 /// Seconds decoded before `--start` so the window start is reached reliably.
 const PREROLL_S: f64 = 5.0;
 
+/// Sample rate used for the waveform envelope.
+pub const AUDIO_RATE: u32 = 8000;
+
 pub struct Tools {
     pub ffmpeg: String,
     pub ffprobe: String,
@@ -317,6 +320,93 @@ impl Tools {
             }
         }
         Ok(frames)
+    }
+
+    /// Decode one audio stream to 8 kHz mono s16 and fold it into
+    /// `samples_per_bucket`-sample (min, max, rms) envelopes, streaming.
+    pub fn audio_envelope(
+        &self,
+        input: &str,
+        stream_index: u32,
+        start: Option<f64>,
+        duration: Option<f64>,
+        samples_per_bucket: usize,
+    ) -> Result<(Vec<f32>, Vec<f32>, Vec<f32>)> {
+        let mut cmd = Command::new(&self.ffmpeg);
+        cmd.args(["-hide_banner", "-nostdin", "-loglevel", "error"]);
+        if let Some(s) = start {
+            cmd.arg("-ss").arg(format!("{s:.6}"));
+        }
+        if let Some(d) = duration {
+            cmd.arg("-t").arg(format!("{d:.6}"));
+        }
+        cmd.arg("-i")
+            .arg(input)
+            .arg("-map")
+            .arg(format!("0:{stream_index}"))
+            .args(["-vn", "-ac", "1", "-ar"])
+            .arg(AUDIO_RATE.to_string())
+            .args(["-f", "s16le", "-acodec", "pcm_s16le", "-"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        self.trace(&cmd);
+        let mut child = cmd.spawn().map_err(|e| spawn_err(&self.ffmpeg, e))?;
+        let stderr = child.stderr.take().unwrap();
+        let err_thread = std::thread::spawn(move || {
+            let mut s = String::new();
+            let _ = BufReader::new(stderr).read_to_string(&mut s);
+            s
+        });
+
+        let spb = samples_per_bucket.max(1);
+        let (mut mins, mut maxs, mut rmss) = (Vec::new(), Vec::new(), Vec::new());
+        let (mut lo, mut hi, mut sq, mut n) = (i16::MAX, i16::MIN, 0f64, 0usize);
+        let mut push = |lo: i16, hi: i16, sq: f64, n: usize| {
+            let q = |x: f64| ((x * 1000.0).round() / 1000.0) as f32;
+            mins.push(q(lo as f64 / 32768.0));
+            maxs.push(q(hi as f64 / 32768.0));
+            rmss.push(q((sq / n as f64).sqrt() / 32768.0));
+        };
+        let mut reader = BufReader::with_capacity(1 << 16, child.stdout.take().unwrap());
+        let mut buf = vec![0u8; 1 << 16];
+        let mut carry: Option<u8> = None;
+        loop {
+            let got = reader.read(&mut buf)?;
+            if got == 0 {
+                break;
+            }
+            let mut bytes = &buf[..got];
+            let mut first = None;
+            if let Some(c) = carry.take() {
+                first = Some(i16::from_le_bytes([c, bytes[0]]));
+                bytes = &bytes[1..];
+            }
+            let pairs = bytes.chunks_exact(2);
+            carry = pairs.remainder().first().copied();
+            for v in first
+                .into_iter()
+                .chain(pairs.map(|p| i16::from_le_bytes([p[0], p[1]])))
+            {
+                lo = lo.min(v);
+                hi = hi.max(v);
+                sq += (v as f64) * (v as f64);
+                n += 1;
+                if n == spb {
+                    push(lo, hi, sq, n);
+                    (lo, hi, sq, n) = (i16::MAX, i16::MIN, 0.0, 0);
+                }
+            }
+        }
+        if n > 0 {
+            push(lo, hi, sq, n);
+        }
+        let status = child.wait()?;
+        let err = err_thread.join().unwrap_or_default();
+        if !status.success() {
+            bail!("audio decode failed: {}", last_lines(&err, 4));
+        }
+        Ok((mins, maxs, rmss))
     }
 
     /// Grab one JPEG frame at `t` seconds (relative to file start).

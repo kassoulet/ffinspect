@@ -12,6 +12,10 @@ pub struct Report {
     pub gop: GopStats,
     pub motion: Motion,
     pub scenes: Vec<Scene>,
+    /// Extension: per-frame compressed size (bucket peaks when downsampled).
+    pub frame_sizes: Vec<FrameSize>,
+    /// Extension: waveform peaks of the first audio stream.
+    pub audio: Option<AudioWave>,
 }
 
 #[derive(Serialize, Debug, Clone)]
@@ -86,4 +90,23 @@ pub struct Scene {
     pub mean_motion: f64,
     pub peak_motion: f64,
     pub thumb_data_uri: Option<String>,
+}
+
+#[derive(Serialize, Debug, Clone)]
+pub struct FrameSize {
+    pub t_s: f64,
+    pub bytes: u64,
+    pub pict_type: String,
+}
+
+/// Waveform envelope: bucket `i` covers `[t0_s + i*dt_s, t0_s + (i+1)*dt_s)`.
+/// Values are normalized to -1..1 (full scale).
+#[derive(Serialize, Debug, Clone)]
+pub struct AudioWave {
+    pub stream_index: u32,
+    pub t0_s: f64,
+    pub dt_s: f64,
+    pub min: Vec<f32>,
+    pub max: Vec<f32>,
+    pub rms: Vec<f32>,
 }

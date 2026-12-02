@@ -46,6 +46,15 @@ assert 0 <= m["p50"] <= m["p90"] <= m["max"], m
 cuts = [s["start_s"] for s in d["scenes"][1:]]
 assert len(cuts) == 2 and abs(cuts[0] - 2.0) < 0.05 and abs(cuts[1] - 4.0) < 0.05, cuts
 assert abs(d["scenes"][-1]["end_s"] - 6.0) < 0.05, d["scenes"][-1]
+fs = d["frame_sizes"]
+assert len(fs) == 150 and all(f["bytes"] > 0 for f in fs), len(fs)
+i_avg = sum(f["bytes"] for f in fs if f["pict_type"] == "I") / max(1, sum(f["pict_type"] == "I" for f in fs))
+b_avg = sum(f["bytes"] for f in fs if f["pict_type"] == "B") / max(1, sum(f["pict_type"] == "B" for f in fs))
+assert i_avg > b_avg, (i_avg, b_avg)
+a = d["audio"]
+assert a and a["dt_s"] > 0 and len(a["min"]) == len(a["max"]) == len(a["rms"]) > 100, a and len(a["min"])
+assert 0.05 < max(a["max"]) <= 1.0 and min(a["min"]) < -0.05, (max(a["max"]), min(a["min"]))
+assert abs(a["t0_s"] + a["dt_s"] * len(a["max"]) - 6.0) < 0.1
 EOF
 }
 
@@ -73,6 +82,16 @@ pass "analysis window"
 (cd "$WORK" && "$BIN" clip.mp4 -q) || fail "default output run"
 [ -s "$WORK/clip.ffinspect.html" ] || fail "default output file missing"
 pass "default output name"
+
+# Audio-only input: waveform but no video analysis.
+ffmpeg -hide_banner -loglevel error -y -i "$WORK/clip.mp4" -vn -c:a copy "$WORK/audio.m4a"
+"$BIN" "$WORK/audio.m4a" -q --json "$WORK/a.json" -o "$WORK/a.html"
+"$PY" -c "
+import json, sys
+d = json.load(open(sys.argv[1]))
+assert d['audio'] and not d['motion']['series'] and not d['frame_sizes'] and not d['scenes'], d.keys()
+" "$WORK/a.json" || fail "audio-only checks"
+pass "audio-only input"
 
 expect_exit() { # code, args...
   local want=$1; shift

@@ -192,6 +192,28 @@ fn run(args: &Args) -> Result<(), Failure> {
         args.jobs
     };
 
+    // Waveform of the first audio stream, decoded concurrently with video.
+    let audio_stream = streams.iter().find(|s| s.kind == "audio").map(|s| s.index);
+    let audio_job = audio_stream.map(|idx| {
+        let window = args
+            .duration
+            .unwrap_or_else(|| (file.duration_s - args.start.unwrap_or(0.0)).max(0.0));
+        let rate = ffmpeg::AUDIO_RATE as f64;
+        let spb = if window > 0.0 {
+            ((window * rate) / args.max_points as f64).ceil().max(1.0) as usize
+        } else {
+            (rate / 20.0) as usize // unknown length (live stream): 50 ms buckets
+        };
+        let (input, start, dur, verbose) =
+            (ff_input.clone(), args.start, args.duration, args.verbose);
+        let t0 = start.unwrap_or(0.0);
+        let handle = std::thread::spawn(move || {
+            Tools::from_env(verbose).audio_envelope(&input, idx, start, dur, spb)
+        });
+        (idx, t0, spb as f64 / rate, handle)
+    });
+
+    let mut frame_sizes = Vec::new();
     if let Some((_, vs)) = video {
         let me_size = me_geometry(vs.width, vs.height);
         let opts = AnalyzeOpts {
@@ -286,6 +308,7 @@ fn run(args: &Args) -> Result<(), Failure> {
         motion.max = max;
         motion.series = analysis::series(&frames, args.max_points as usize);
         scenes = analysis::scenes(&frames, args.scene_threshold);
+        frame_sizes = analysis::frame_sizes(&frames, args.max_points as usize);
         st.phase("reduce", t);
         st.say(format!(
             "{} frames, {} scene cut(s), motion p50 {} / p90 {} {}",
@@ -314,6 +337,27 @@ fn run(args: &Args) -> Result<(), Failure> {
         st.say("warning: no video stream found; skipping GOP, motion and scene analysis");
     }
 
+    let audio = audio_job.and_then(|(idx, t0, dt, handle)| {
+        let t = Instant::now();
+        let res = handle.join().expect("audio thread panicked");
+        st.phase("audio", t);
+        match res {
+            Ok((min, max, rms)) if !min.is_empty() => Some(AudioWave {
+                stream_index: idx,
+                t0_s: analysis::round(t0, 4),
+                dt_s: dt,
+                min,
+                max,
+                rms,
+            }),
+            Ok(_) => None,
+            Err(e) => {
+                st.say(format!("warning: waveform unavailable ({e:#})"));
+                None
+            }
+        }
+    });
+
     let report = Report {
         tool: ToolInfo {
             name: "ffinspect".into(),
@@ -326,6 +370,8 @@ fn run(args: &Args) -> Result<(), Failure> {
         gop,
         motion,
         scenes,
+        frame_sizes,
+        audio,
     };
 
     // ---- outputs ------------------------------------------------------------

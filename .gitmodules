@@ -1,0 +1,8 @@
+[submodule "samples/mediaelement-files"]
+	path = samples/mediaelement-files
+	url = https://github.com/mediaelement/mediaelement-files
+	shallow = true
+[submodule "samples/imageio-test-images"]
+	path = samples/imageio-test-images
+	url = https://github.com/imageio/test_images
+	shallow = true
