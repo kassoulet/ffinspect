@@ -88,11 +88,17 @@ but it is distributed over rsync/HTTP, not git, so it isn't included as a submod
 ## Examples site
 
 `.github/workflows/pages.yml` renders a report for every sample in the
-submodules on each push to `main` and publishes them on GitHub Pages behind an
-index page (`scripts/build-site.py`). Local file paths are reduced to
+submodules on each push to `main` and publishes them, plus the pre-rendered
+reports in `examples/`, on GitHub Pages behind an index page (`scripts/build-site.py`). Local file paths are reduced to
 `samples/...` before publishing. Enable it once with
 **Settings → Pages → Source: GitHub Actions**. To preview locally:
 
 ```sh
-OUT=reports scripts/sample-reports.sh && scripts/build-site.py reports site
+OUT=reports scripts/sample-reports.sh
+scripts/build-site.py site --group "Open sample media" reports --group "More examples" examples
 ```
+
+`examples/` holds pre-rendered reports of local media that CI cannot
+regenerate. Add one by running ffinspect, then passing the report through
+`build-site.py` (which strips the local path) and copying the result from
+`site/examples/` into `examples/`.

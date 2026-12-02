@@ -12,6 +12,7 @@ repos:
       - id: check-merge-conflict
       - id: check-added-large-files
         args: [--maxkb=512]
+        exclude: ^examples/.*\.html$  # self-contained reports with embedded thumbnails
 
   - repo: local
     hooks:

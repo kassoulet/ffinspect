@@ -1,7 +1,8 @@
 name: Examples site
 
 # Builds ffinspect, renders reports for the open sample media in the
-# submodules and publishes them with an index page on GitHub Pages.
+# submodules and publishes them, together with the pre-rendered reports in
+# examples/ (made from local files), with an index page on GitHub Pages.
 # Requires Settings → Pages → Source: "GitHub Actions".
 
 on:
@@ -33,7 +34,11 @@ jobs:
       - name: Render sample reports
         run: OUT=reports bash scripts/sample-reports.sh target/release/ffinspect
       - name: Build site
-        run: python3 scripts/build-site.py reports site --source-url "${{ github.server_url }}/${{ github.repository }}"
+        run: >-
+          python3 scripts/build-site.py site
+          --group "Open sample media" reports
+          --group "More examples" examples
+          --source-url "${{ github.server_url }}/${{ github.repository }}"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site
