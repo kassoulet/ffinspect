@@ -1,0 +1,451 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="generator" content="ffinspect">
+<title>ffinspect report</title>
+<style>
+:root{
+  --bg:#0e1015;--panel:#161920;--panel2:#1d212a;--border:#2a2f3b;--fg:#e7e9ef;--muted:#949cad;
+  --accent:#5b9dff;--accent-soft:rgba(91,157,255,.16);
+  --ti:#ff6b81;--tp:#5b9dff;--tb:#3fcf97;--tq:#8a93a3;
+  --p50:#3fcf97;--p90:#f2b84b;--max:#ff6b81;--cut:#c08bff;--rate:#8a93a3;--grid:rgba(148,156,173,.14);
+  color-scheme:dark;
+}
+@media (prefers-color-scheme: light){:root{
+  --bg:#f5f6f8;--panel:#ffffff;--panel2:#eef0f4;--border:#dcdfe6;--fg:#1a1e26;--muted:#5c6575;
+  --accent:#1d6ce0;--accent-soft:rgba(29,108,224,.12);
+  --ti:#d6334d;--tp:#1d6ce0;--tb:#119a66;--tq:#7d8594;
+  --p50:#119a66;--p90:#b9800d;--max:#d6334d;--cut:#8645de;--rate:#9aa1ad;--grid:rgba(60,70,90,.12);
+  color-scheme:light;
+}}
+*{box-sizing:border-box}
+html{scroll-behavior:smooth;scroll-padding-top:96px}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;font-variant-numeric:tabular-nums}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
+header{position:sticky;top:0;z-index:20;background:color-mix(in srgb,var(--bg) 86%,transparent);-webkit-backdrop-filter:blur(10px);backdrop-filter:blur(10px);border-bottom:1px solid var(--border)}
+.hwrap{max-width:1240px;margin:0 auto;padding:10px 16px;display:flex;flex-wrap:wrap;align-items:center;gap:8px 18px}
+.title{display:flex;align-items:baseline;gap:10px;min-width:0;flex:1 1 320px}
+.logo{font-weight:700;color:var(--accent);letter-spacing:.02em;font-size:13px}
+h1{font-size:16px;font-weight:600;margin:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.chips{display:flex;flex-wrap:wrap;gap:6px}
+.chip{border:1px solid var(--border);background:var(--panel2);border-radius:999px;padding:2px 10px;font-size:12px;color:var(--muted);white-space:nowrap}
+.chip b{color:var(--fg);font-weight:600}
+nav{display:flex;gap:2px;margin-left:auto}
+nav a{color:var(--fg);text-decoration:none;padding:5px 11px;border-radius:7px;font-size:13px}
+nav a:hover,nav a.on{background:var(--accent-soft);color:var(--accent)}
+main{max-width:1240px;margin:0 auto;padding:18px 16px 48px}
+section{margin-bottom:34px}
+h2{font-size:13px;font-weight:650;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);margin:6px 0 12px;display:flex;align-items:center;gap:10px}
+h2 .sub{font-weight:400;text-transform:none;letter-spacing:0;font-size:12.5px}
+.panel{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:14px 16px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:12px}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:12px;padding:12px 14px}
+.card .top{display:flex;align-items:center;gap:8px;margin-bottom:8px}
+.badge{font-size:11px;font-weight:650;text-transform:uppercase;letter-spacing:.05em;border-radius:6px;padding:2px 7px;background:var(--panel2);color:var(--muted)}
+.badge.video{background:var(--accent-soft);color:var(--accent)}
+.badge.audio{background:color-mix(in srgb,var(--tb) 16%,transparent);color:var(--tb)}
+.badge.subtitle{background:color-mix(in srgb,var(--p90) 18%,transparent);color:var(--p90)}
+.card .codec{font-weight:650;font-size:15px}
+.card .idx{margin-left:auto;color:var(--muted);font-size:12px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:3px 12px;margin:0;font-size:13px}
+dt{color:var(--muted)} dd{margin:0;text-align:right;overflow-wrap:anywhere}
+.gop{margin-top:12px;display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:18px;align-items:center}
+@media (max-width:760px){.gop{grid-template-columns:1fr}}
+.bar{display:flex;height:26px;border-radius:7px;overflow:hidden;background:var(--panel2)}
+.bar div{display:flex;align-items:center;justify-content:center;font-size:12px;font-weight:600;color:#fff;min-width:0;overflow:hidden;white-space:nowrap}
+.legend{display:flex;flex-wrap:wrap;gap:14px;margin-top:8px;font-size:12.5px;color:var(--muted)}
+.legend i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stat{background:var(--panel2);border-radius:9px;padding:8px 10px}
+.stat .k{font-size:11.5px;color:var(--muted)} .stat .v{font-size:18px;font-weight:650} .stat .u{font-size:11.5px;color:var(--muted)}
+.toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;margin-bottom:10px}
+.pill{display:inline-flex;align-items:center;gap:6px;border-radius:999px;padding:3px 11px;font-size:12.5px;border:1px solid var(--border);background:var(--panel2)}
+.pill b{font-weight:650}
+.pill .sw{width:12px;height:3px;border-radius:2px}
+.toolbar label{display:inline-flex;gap:6px;align-items:center;font-size:12.5px;color:var(--muted);cursor:pointer;user-select:none}
+.toolbar .spacer{flex:1}
+.unit{color:var(--muted);font-size:12.5px}
+.plotwrap{position:relative}
+canvas{display:block;width:100%;height:300px;touch-action:pan-y}
+.readout{position:absolute;pointer-events:none;background:var(--panel);border:1px solid var(--border);border-radius:8px;padding:6px 9px;font-size:12px;box-shadow:0 6px 20px rgba(0,0,0,.25);white-space:nowrap;display:none;z-index:2}
+.readout .row{display:flex;justify-content:space-between;gap:14px}
+.readout .row span:first-child{color:var(--muted)}
+.strip{display:flex;height:38px;border-radius:8px;overflow:hidden;gap:1px;background:var(--border);margin-bottom:12px}
+.seg{min-width:1px;display:flex;align-items:center;justify-content:center;font-size:11px;font-weight:600;color:var(--fg);cursor:pointer;overflow:hidden;white-space:nowrap;transition:filter .1s}
+.seg:hover,.seg.on{filter:brightness(1.35);outline:2px solid var(--accent);outline-offset:-2px}
+.tablewrap{overflow-x:auto}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:7px 10px;border-bottom:1px solid var(--border);text-align:right;white-space:nowrap}
+th{position:sticky;top:0;background:var(--panel);color:var(--muted);font-weight:600;font-size:12px;cursor:pointer;user-select:none}
+th:hover{color:var(--fg)}
+th.sorted{color:var(--accent)}
+th .arr{display:inline-block;width:10px;font-size:10px}
+td.l,th.l{text-align:left}
+tbody tr{cursor:pointer}
+tbody tr:hover,tbody tr.on{background:var(--accent-soft)}
+tr.flash{animation:flash 1.2s ease-out}
+@keyframes flash{from{background:color-mix(in srgb,var(--accent) 40%,transparent)}to{background:transparent}}
+td img{display:block;border-radius:5px;max-height:90px;width:auto}
+.meter{display:inline-block;width:56px;height:6px;border-radius:3px;background:var(--panel2);vertical-align:middle;margin-left:8px;overflow:hidden}
+.meter i{display:block;height:100%;background:var(--accent)}
+.empty{color:var(--muted);padding:22px;text-align:center}
+footer{max-width:1240px;margin:0 auto;padding:0 16px 30px;color:var(--muted);font-size:12px}
+</style>
+</head>
+<body>
+<header>
+  <div class="hwrap">
+    <div class="title"><span class="logo">ffinspect</span><h1 id="fname"></h1></div>
+    <div class="chips" id="chips"></div>
+    <nav><a href="#codecs">Codecs</a><a href="#motion">Motion</a><a href="#scenes">Scenes</a></nav>
+  </div>
+</header>
+<main>
+  <section id="codecs">
+    <h2>Codecs &amp; GOP</h2>
+    <div class="grid" id="streams"></div>
+    <div class="panel" style="margin-top:12px" id="gop"></div>
+  </section>
+  <section id="motion">
+    <h2>Motion timeline <span class="sub" id="munit"></span></h2>
+    <div class="panel">
+      <div class="toolbar" id="mbar"></div>
+      <div class="plotwrap" id="plotwrap">
+        <canvas id="plot" aria-label="Motion over time"></canvas>
+        <div class="readout" id="readout"></div>
+      </div>
+    </div>
+  </section>
+  <section id="scenes">
+    <h2>Scene cuts <span class="sub" id="scount"></span></h2>
+    <div class="panel">
+      <div class="strip" id="strip"></div>
+      <div class="tablewrap"><table id="stable"><thead></thead><tbody></tbody></table></div>
+    </div>
+  </section>
+</main>
+<footer id="foot"></footer>
+<script id="ffinspect-data" type="application/json">__FFINSPECT_DATA__</script>
+<script>
+(() => {
+"use strict";
+const D = JSON.parse(document.getElementById("ffinspect-data").textContent);
+const $ = (s) => document.querySelector(s);
+const h = (tag, props, ...kids) => {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(props || {})) {
+    if (k === "style") e.style.cssText = v;
+    else if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "html") e.innerHTML = v;
+    else e.setAttribute(k, v);
+  }
+  for (const k of kids.flat(Infinity)) if (k != null) e.append(k instanceof Node ? k : String(k));
+  return e;
+};
+const cssv = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
+const fmtT = (s, prec = 3) => {
+  if (!isFinite(s)) return "–";
+  const neg = s < 0; s = Math.abs(s);
+  const hh = Math.floor(s / 3600), mm = Math.floor((s % 3600) / 60), ss = s - hh * 3600 - mm * 60;
+  let sec = ss.toFixed(prec); if (ss < 10) sec = "0" + sec;
+  return (neg ? "-" : "") + (hh ? hh + ":" + String(mm).padStart(2, "0") : mm) + ":" + sec;
+};
+const fmtRate = (bps) => !bps ? "–" : bps >= 1e6 ? (bps / 1e6).toFixed(2) + " Mb/s" : (bps / 1e3).toFixed(0) + " kb/s";
+const fmtKbps = (k) => k >= 1000 ? (k / 1000).toFixed(2) + " Mb/s" : k.toFixed(0) + " kb/s";
+const fmtBytes = (b) => { if (!b) return "–"; const u = ["B","KiB","MiB","GiB","TiB"]; let i = 0; while (b >= 1024 && i < u.length - 1) { b /= 1024; i++; } return b.toFixed(i ? 1 : 0) + " " + u[i]; };
+const fmtNum = (v, d = 2) => (v == null || !isFinite(v)) ? "–" : Math.abs(v) >= 1000 ? v.toFixed(0) : v.toFixed(d);
+const M = D.motion, S = M.series, SC = D.scenes;
+const unit = M.unit || "";
+
+/* ---------- header ---------- */
+document.title = D.file.name + " · ffinspect";
+$("#fname").textContent = D.file.name;
+$("#fname").title = D.file.path;
+const chip = (k, v) => h("span", { class: "chip" }, k + " ", h("b", {}, v));
+$("#chips").append(
+  chip("container", D.file.container || "–"),
+  chip("duration", fmtT(D.file.duration_s)),
+  chip("bitrate", fmtRate(D.file.bitrate_bps)),
+  chip("size", fmtBytes(D.file.size_bytes)),
+);
+$("#foot").textContent = `${D.tool.name} ${D.tool.version} · ffmpeg ${D.tool.ffmpeg_version} · ffprobe ${D.tool.ffprobe_version} · ${D.file.path}`;
+
+/* ---------- streams ---------- */
+const vstream = D.streams.find((s) => s.type === "video");
+for (const s of D.streams) {
+  const rows = [];
+  const add = (k, v) => { if (v !== "" && v != null && v !== 0) rows.push([k, v]); };
+  add("profile", s.profile);
+  if (s.type === "video") {
+    add("resolution", s.width && s.height ? `${s.width}×${s.height}` : "");
+    add("frame rate", s.fps ? `${+s.fps.toFixed(3)} fps` : "");
+    add("pixel format", s.pix_fmt);
+  }
+  if (s.type === "audio") {
+    add("sample rate", s.sample_rate_hz ? `${(s.sample_rate_hz / 1000).toFixed(1)} kHz` : "");
+    add("channels", s.channels);
+  }
+  add("bitrate", s.bitrate_bps ? fmtRate(s.bitrate_bps) : "");
+  $("#streams").append(h("div", { class: "card" },
+    h("div", { class: "top" }, h("span", { class: "badge " + s.type }, s.type), h("span", { class: "codec" }, s.codec || "?"), h("span", { class: "idx" }, "#" + s.index)),
+    h("dl", {}, rows.length ? rows.map(([k, v]) => [h("dt", {}, k), h("dd", {}, v)]) : [h("dt", {}, "no details"), h("dd", {}, "")])
+  ));
+}
+if (!D.streams.length) $("#streams").append(h("div", { class: "empty" }, "No streams reported by ffprobe."));
+
+/* ---------- GOP ---------- */
+{
+  const g = D.gop, tot = g.i_frames + g.p_frames + g.b_frames;
+  const el = $("#gop");
+  if (!tot) el.append(h("div", { class: "empty" }, "No decoded video frames."));
+  else {
+    const parts = [["I", g.i_frames, "--ti"], ["P", g.p_frames, "--tp"], ["B", g.b_frames, "--tb"]];
+    const bar = h("div", { class: "bar" }, parts.filter((p) => p[1]).map(([k, n, c]) =>
+      h("div", { style: `flex:${n} 1 0;background:var(${c})`, title: `${k}: ${n} (${(n / tot * 100).toFixed(1)}%)` }, n / tot > 0.06 ? `${k} ${(n / tot * 100).toFixed(0)}%` : "")));
+    const legend = h("div", { class: "legend" }, parts.map(([k, n, c]) => h("span", {}, h("i", { style: `background:var(${c})` }), `${k}-frames `, h("b", { style: "color:var(--fg)" }, n.toLocaleString()))));
+    const fps = vstream && vstream.fps;
+    const stat = (k, v, u) => h("div", { class: "stat" }, h("div", { class: "k" }, k), h("div", { class: "v" }, v), h("div", { class: "u" }, u || ""));
+    const sec = (f) => fps ? (f / fps).toFixed(2) + " s" : "";
+    el.append(h("div", { class: "gop" },
+      h("div", {}, h("div", { class: "unit", style: "margin-bottom:6px" }, `${tot.toLocaleString()} frames analysed · frame types`), bar, legend),
+      h("div", { class: "stats" },
+        stat("avg GOP", fmtNum(g.avg_gop_frames, 1), sec(g.avg_gop_frames)),
+        stat("min GOP", g.min_gop_frames, sec(g.min_gop_frames)),
+        stat("max GOP", g.max_gop_frames, sec(g.max_gop_frames)))));
+  }
+}
+
+/* ---------- motion plot ---------- */
+const cv = $("#plot"), ctx = cv.getContext("2d"), ro = $("#readout");
+let showRate = S.some((p) => p.bitrate_kbps > 0), showCuts = true, hoverIdx = -1, hlScene = -1;
+const cuts = SC.slice(1).map((s) => s.start_s);
+const tMin = S.length ? Math.min(S[0].t_s, SC.length ? SC[0].start_s : Infinity) : 0;
+const tMax = S.length ? Math.max(S[S.length - 1].t_s, SC.length ? SC[SC.length - 1].end_s : 0) : 1;
+const vMaxSeries = S.reduce((m, p) => Math.max(m, p.value), 0);
+const yMax = niceMax(Math.max(vMaxSeries, M.p90 * 1.25, 1e-6) * 1.08);
+const rMax = niceMax(S.reduce((m, p) => Math.max(m, p.bitrate_kbps), 0) * 1.1 || 1);
+const PAD = { l: 50, r: 62, t: 14, b: 28 };
+
+function niceMax(v) { const m = 10 ** Math.floor(Math.log10(v)); for (const f of [1, 1.2, 1.5, 2, 2.5, 3, 4, 5, 6, 8, 10]) if (f * m >= v) return f * m; return 10 * m; }
+function ticks(min, max, n) {
+  const span = max - min; if (!(span > 0)) return [min];
+  const raw = span / n, mag = 10 ** Math.floor(Math.log10(raw)), r = raw / mag;
+  const step = (r < 1.5 ? 1 : r < 3 ? 2 : r < 7 ? 5 : 10) * mag, out = [];
+  for (let v = Math.ceil(min / step) * step; v <= max + step * 1e-9; v += step) out.push(+v.toFixed(10));
+  return out;
+}
+function timeTicks(min, max, n) {
+  const span = max - min, raw = span / n;
+  const steps = [0.1, 0.2, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600, 900, 1800, 3600, 7200];
+  const step = steps.find((s) => s >= raw) || 3600 * Math.ceil(raw / 3600), out = [];
+  for (let v = Math.ceil(min / step) * step; v <= max + 1e-9; v += step) out.push(v);
+  return { out, step };
+}
+
+{
+  const bar = $("#mbar");
+  const pill = (label, val, color) => h("span", { class: "pill" }, h("span", { class: "sw", style: `background:var(${color})` }), label + " ", h("b", {}, fmtNum(val, 3)));
+  bar.append(pill("p50", M.p50, "--p50"), pill("p90", M.p90, "--p90"), pill("max", M.max, "--max"), h("span", { class: "unit" }, unit), h("span", { class: "spacer" }));
+  const toggle = (label, init, fn, disabled) => {
+    const cb = h("input", { type: "checkbox" }); cb.checked = init; cb.disabled = !!disabled;
+    cb.addEventListener("change", () => { fn(cb.checked); draw(); });
+    return h("label", {}, cb, label);
+  };
+  bar.append(toggle("bitrate", showRate, (v) => (showRate = v), !S.some((p) => p.bitrate_kbps > 0)));
+  bar.append(toggle("scene cuts", showCuts, (v) => (showCuts = v), !cuts.length));
+  $("#munit").textContent = `mode: ${M.mode} · ${S.length.toLocaleString()} points`;
+}
+
+const X = (t, w) => PAD.l + ((t - tMin) / (tMax - tMin || 1)) * (w - PAD.l - PAD.r);
+const Y = (v, hh) => PAD.t + (1 - v / yMax) * (hh - PAD.t - PAD.b);
+const YR = (v, hh) => PAD.t + (1 - v / rMax) * (hh - PAD.t - PAD.b);
+
+function draw() {
+  const dpr = window.devicePixelRatio || 1, w = cv.clientWidth, hh = cv.clientHeight;
+  if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(hh * dpr)) { cv.width = Math.round(w * dpr); cv.height = Math.round(hh * dpr); }
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, hh);
+  const C = { fg: cssv("--fg"), muted: cssv("--muted"), grid: cssv("--grid"), acc: cssv("--accent"), soft: cssv("--accent-soft"), p50: cssv("--p50"), p90: cssv("--p90"), max: cssv("--max"), cut: cssv("--cut"), rate: cssv("--rate"), ti: cssv("--ti"), border: cssv("--border") };
+  ctx.font = "11px system-ui,-apple-system,Segoe UI,Roboto,sans-serif";
+  const x0 = PAD.l, x1 = w - PAD.r, y0 = PAD.t, y1 = hh - PAD.b;
+  if (!S.length) {
+    ctx.fillStyle = C.muted; ctx.textAlign = "center"; ctx.fillText("No motion data (no video stream analysed).", w / 2, hh / 2); return;
+  }
+  // grid + y axis
+  ctx.lineWidth = 1; ctx.textBaseline = "middle"; ctx.textAlign = "right";
+  for (const v of ticks(0, yMax, 5)) {
+    const y = Math.round(Y(v, hh)) + 0.5;
+    ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+    ctx.fillStyle = C.muted; ctx.fillText(v === 0 ? "0" : fmtNum(v, v < 1 ? 2 : v < 10 ? 1 : 0), x0 - 6, y);
+  }
+  if (showRate) {
+    ctx.textAlign = "left";
+    for (const v of ticks(0, rMax, 5)) ctx.fillText(v >= 1000 ? (v / 1000).toFixed(v % 1000 ? 1 : 0) + "M" : v.toFixed(0) + "k", x1 + 6, YR(v, hh));
+  }
+  // x axis
+  const tt = timeTicks(tMin, tMax, Math.max(2, Math.floor((x1 - x0) / 90)));
+  ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (const t of tt.out) {
+    const x = Math.round(X(t, w)) + 0.5;
+    ctx.strokeStyle = C.grid; ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.stroke();
+    ctx.fillStyle = C.muted; ctx.fillText(fmtT(t, tt.step < 1 ? 1 : 0).replace(/\.0$/, ""), x, y1 + 8);
+  }
+  // highlighted scene band
+  if (hlScene >= 0 && SC[hlScene]) {
+    const s = SC[hlScene]; ctx.fillStyle = C.soft;
+    ctx.fillRect(X(s.start_s, w), y0, Math.max(1, X(s.end_s, w) - X(s.start_s, w)), y1 - y0);
+  }
+  ctx.save(); ctx.beginPath(); ctx.rect(x0, y0 - 1, x1 - x0, y1 - y0 + 2); ctx.clip();
+  // bitrate area
+  if (showRate) {
+    ctx.beginPath(); ctx.moveTo(X(S[0].t_s, w), y1);
+    for (const p of S) ctx.lineTo(X(p.t_s, w), YR(p.bitrate_kbps, hh));
+    ctx.lineTo(X(S[S.length - 1].t_s, w), y1); ctx.closePath();
+    ctx.globalAlpha = 0.18; ctx.fillStyle = C.rate; ctx.fill(); ctx.globalAlpha = 1;
+  }
+  // scene cuts
+  if (showCuts) {
+    ctx.strokeStyle = C.cut; ctx.globalAlpha = 0.7; ctx.setLineDash([4, 3]);
+    for (const t of cuts) { const x = Math.round(X(t, w)) + 0.5; ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(x, y1); ctx.stroke(); }
+    ctx.setLineDash([]); ctx.globalAlpha = 1;
+  }
+  // percentile guides
+  for (const [v, c] of [[M.p50, C.p50], [M.p90, C.p90]]) {
+    const y = Math.round(Y(v, hh)) + 0.5; ctx.strokeStyle = c; ctx.setLineDash([6, 4]); ctx.globalAlpha = 0.85;
+    ctx.beginPath(); ctx.moveTo(x0, y); ctx.lineTo(x1, y); ctx.stroke();
+  }
+  ctx.setLineDash([]); ctx.globalAlpha = 1;
+  // motion line (+ soft fill)
+  ctx.beginPath();
+  S.forEach((p, i) => { const x = X(p.t_s, w), y = Y(p.value, hh); i ? ctx.lineTo(x, y) : ctx.moveTo(x, y); });
+  ctx.strokeStyle = C.acc; ctx.lineWidth = 1.5; ctx.lineJoin = "round"; ctx.stroke();
+  ctx.lineTo(X(S[S.length - 1].t_s, w), y1); ctx.lineTo(X(S[0].t_s, w), y1); ctx.closePath();
+  const grad = ctx.createLinearGradient(0, y0, 0, y1); grad.addColorStop(0, C.soft); grad.addColorStop(1, "transparent");
+  ctx.fillStyle = grad; ctx.fill();
+  ctx.restore();
+  // I-frame ticks under the plot
+  ctx.fillStyle = C.ti;
+  let lastX = -9;
+  for (const p of S) if (p.pict_type === "I") { const x = X(p.t_s, w); if (x - lastX >= 2) { ctx.fillRect(x - 0.5, y1 + 1, 1.5, 5); lastX = x; } }
+  ctx.strokeStyle = C.border; ctx.lineWidth = 1; ctx.beginPath(); ctx.moveTo(x0, y1 + 0.5); ctx.lineTo(x1, y1 + 0.5); ctx.stroke();
+  // hover
+  if (hoverIdx >= 0) {
+    const p = S[hoverIdx], x = X(p.t_s, w), y = Y(p.value, hh);
+    ctx.strokeStyle = C.muted; ctx.globalAlpha = 0.6; ctx.beginPath(); ctx.moveTo(Math.round(x) + 0.5, y0); ctx.lineTo(Math.round(x) + 0.5, y1); ctx.stroke(); ctx.globalAlpha = 1;
+    ctx.fillStyle = C.acc; ctx.strokeStyle = cssv("--panel"); ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(x, y, 4, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  }
+}
+
+function nearest(t) {
+  let lo = 0, hi = S.length - 1;
+  while (lo < hi) { const mid = (lo + hi) >> 1; if (S[mid].t_s < t) lo = mid + 1; else hi = mid; }
+  if (lo > 0 && Math.abs(S[lo - 1].t_s - t) <= Math.abs(S[lo].t_s - t)) lo--;
+  return lo;
+}
+const sceneAt = (t) => SC.findIndex((s) => t >= s.start_s && t < s.end_s);
+function onMove(ev) {
+  if (!S.length) return;
+  const r = cv.getBoundingClientRect(), mx = ev.clientX - r.left, w = r.width;
+  if (mx < PAD.l - 8 || mx > w - PAD.r + 8) return onLeave();
+  const t = tMin + ((mx - PAD.l) / (w - PAD.l - PAD.r)) * (tMax - tMin);
+  hoverIdx = nearest(t);
+  const p = S[hoverIdx], si = sceneAt(p.t_s);
+  ro.innerHTML = "";
+  const row = (k, v) => h("div", { class: "row" }, h("span", {}, k), h("b", {}, v));
+  ro.append(row("time", fmtT(p.t_s)), row("motion", fmtNum(p.value, 3) + " " + unit), row("frame type", p.pict_type));
+  if (p.bitrate_kbps > 0) ro.append(row("bitrate", fmtKbps(p.bitrate_kbps)));
+  if (si >= 0) ro.append(row("scene", "#" + SC[si].index));
+  ro.style.display = "block";
+  const rw = ro.offsetWidth, x = X(p.t_s, w);
+  ro.style.left = Math.max(0, Math.min(w - rw, x + 12 + rw > w ? x - rw - 12 : x + 12)) + "px";
+  ro.style.top = PAD.t + 4 + "px";
+  setHL(si, false);
+  draw();
+}
+function onLeave() { hoverIdx = -1; ro.style.display = "none"; setHL(-1, false); draw(); }
+cv.addEventListener("pointermove", onMove);
+cv.addEventListener("pointerleave", onLeave);
+cv.addEventListener("click", () => { if (hoverIdx >= 0) { const si = sceneAt(S[hoverIdx].t_s); if (si >= 0) focusRow(si); } });
+new ResizeObserver(() => draw()).observe(cv);
+matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { paintStrip(); draw(); });
+
+/* ---------- scenes ---------- */
+const hasThumbs = SC.some((s) => s.thumb_data_uri);
+const peakMean = SC.reduce((m, s) => Math.max(m, s.mean_motion), 0) || 1;
+$("#scount").textContent = SC.length ? `${SC.length} scene${SC.length > 1 ? "s" : ""} · ${Math.max(0, SC.length - 1)} cut${SC.length === 2 ? "" : "s"}` : "";
+const strip = $("#strip"), segs = [];
+const stripTotal = SC.reduce((a, s) => a + s.duration_s, 0) || 1;
+SC.forEach((s, i) => {
+  const seg = h("div", { class: "seg", title: `Scene ${s.index}: ${fmtT(s.start_s)} → ${fmtT(s.end_s)} (${s.duration_s.toFixed(2)} s)\nmean motion ${fmtNum(s.mean_motion, 3)} · peak ${fmtNum(s.peak_motion, 3)}\ncut score ${s.score.toFixed(3)}` }, s.duration_s / stripTotal >= 0.02 ? String(s.index) : "");
+  seg.style.flex = `${Math.max(s.duration_s, 1e-6)} 1 0`;
+  seg.addEventListener("mouseenter", () => { setHL(i, true); draw(); });
+  seg.addEventListener("mouseleave", () => { setHL(-1, true); draw(); });
+  seg.addEventListener("click", () => focusRow(i));
+  strip.append(seg); segs.push(seg);
+});
+function paintStrip() {
+  SC.forEach((s, i) => {
+    const pct = Math.round(12 + 70 * (s.mean_motion / peakMean));
+    segs[i].style.background = `color-mix(in srgb, var(--accent) ${pct}%, var(--panel2))`;
+  });
+}
+paintStrip();
+if (!SC.length) { strip.style.display = "none"; }
+
+const cols = [
+  { k: "index", label: "#", fmt: (s) => s.index },
+  ...(hasThumbs ? [{ k: null, label: "thumb", cls: "l", fmt: (s) => s.thumb_data_uri ? h("img", { src: s.thumb_data_uri, alt: "scene " + s.index, loading: "lazy" }) : "" }] : []),
+  { k: "start_s", label: "start", fmt: (s) => fmtT(s.start_s) },
+  { k: "end_s", label: "end", fmt: (s) => fmtT(s.end_s) },
+  { k: "duration_s", label: "duration (s)", fmt: (s) => s.duration_s.toFixed(3) },
+  { k: "score", label: "cut score", fmt: (s) => s.index === 1 && !s.score ? "–" : s.score.toFixed(3) },
+  { k: "mean_motion", label: "mean motion", fmt: (s) => h("span", {}, fmtNum(s.mean_motion, 3), h("span", { class: "meter" }, h("i", { style: `width:${(s.mean_motion / peakMean * 100).toFixed(1)}%` }))) },
+  { k: "peak_motion", label: "peak motion", fmt: (s) => fmtNum(s.peak_motion, 3) },
+];
+let sortKey = "index", sortDir = 1;
+const thead = $("#stable thead"), tbody = $("#stable tbody");
+function renderTable() {
+  thead.innerHTML = "";
+  thead.append(h("tr", {}, cols.map((c) => {
+    const th = h("th", { class: (c.cls || "") + (c.k === sortKey ? " sorted" : ""), title: c.k ? "Sort by " + c.label : "" }, c.label, h("span", { class: "arr" }, c.k === sortKey ? (sortDir > 0 ? "▲" : "▼") : ""));
+    if (c.k) th.addEventListener("click", () => { if (sortKey === c.k) sortDir = -sortDir; else { sortKey = c.k; sortDir = c.k === "index" || c.k === "start_s" ? 1 : -1; } renderTable(); });
+    return th;
+  })));
+  tbody.innerHTML = "";
+  const idx = SC.map((_, i) => i).sort((a, b) => (SC[a][sortKey] - SC[b][sortKey]) * sortDir || a - b);
+  for (const i of idx) {
+    const s = SC[i];
+    const tr = h("tr", { "data-i": i }, cols.map((c) => h("td", { class: c.cls || "" }, c.fmt(s))));
+    tr.addEventListener("mouseenter", () => { setHL(i, true); draw(); });
+    tr.addEventListener("mouseleave", () => { setHL(-1, true); draw(); });
+    tr.addEventListener("click", () => document.getElementById("motion").scrollIntoView());
+    tbody.append(tr);
+  }
+  if (!SC.length) tbody.append(h("tr", {}, h("td", { class: "empty", colspan: cols.length }, "No scenes detected.")));
+}
+function setHL(i, fromTable) {
+  hlScene = fromTable ? i : -1;
+  segs.forEach((s, j) => s.classList.toggle("on", j === i));
+  tbody.querySelectorAll("tr.on").forEach((r) => r.classList.remove("on"));
+  if (i >= 0) { const r = tbody.querySelector(`tr[data-i="${i}"]`); if (r) r.classList.add("on"); }
+}
+function focusRow(i) {
+  const r = tbody.querySelector(`tr[data-i="${i}"]`); if (!r) return;
+  r.scrollIntoView({ block: "center" }); r.classList.remove("flash"); void r.offsetWidth; r.classList.add("flash");
+}
+renderTable();
+
+/* ---------- nav highlight ---------- */
+const links = [...document.querySelectorAll("nav a")];
+const io = new IntersectionObserver((es) => {
+  for (const e of es) if (e.isIntersecting) links.forEach((a) => a.classList.toggle("on", a.getAttribute("href") === "#" + e.target.id));
+}, { rootMargin: "-40% 0px -55% 0px" });
+document.querySelectorAll("main section").forEach((s) => io.observe(s));
+draw();
+})();
+</script>
+</body>
+</html>

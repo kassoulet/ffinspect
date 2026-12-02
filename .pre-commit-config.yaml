@@ -1,0 +1,44 @@
+# prek (https://github.com/j178/prek) hooks. Install with: prek install
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit]
+
+repos:
+  - repo: builtin
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: [--maxkb=512]
+
+  - repo: local
+    hooks:
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all -- --check
+        language: system
+        types: [rust]
+        pass_filenames: false
+
+      - id: cargo-clippy
+        name: cargo clippy
+        entry: cargo clippy --all-targets --locked -- -D warnings
+        language: system
+        files: '(\.rs|\.html|Cargo\.(toml|lock))$'
+        pass_filenames: false
+
+      - id: cargo-test
+        name: cargo test
+        entry: cargo test --locked --quiet
+        language: system
+        files: '(\.rs|\.html|Cargo\.(toml|lock))$'
+        pass_filenames: false
+
+      - id: no-co-authors
+        name: reject Co-authored-by trailers
+        description: Commits must not carry co-author trailers.
+        language: pygrep
+        entry: '(?i)^\s*co-authored-by\s*:'
+        stages: [commit-msg]
