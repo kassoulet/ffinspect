@@ -1,3 +1,5 @@
 /target
 *.ffinspect.html
 /demo
+/reports
+/site
