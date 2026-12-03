@@ -6,13 +6,14 @@
   "description": "Browser version of ffinspect: runs ffmpeg.wasm locally and renders the same self-contained HTML report",
   "scripts": {
     "build": "node build.mjs",
-    "test": "node test/e2e.mjs"
+    "test": "npm run build && node --test test/parse.test.mjs && node test/e2e.mjs"
   },
   "dependencies": {
     "@ffmpeg/core": "0.12.10",
     "@ffmpeg/ffmpeg": "0.12.15"
   },
   "devDependencies": {
-    "playwright": "^1.56.0"
+    "playwright": "^1.56.0",
+    "typescript": "~5.9"
   }
 }

@@ -1,9 +1,186 @@
 //! Browser port of the reduction logic in `src/analysis.rs` and the stderr
 //! parsing in `src/ffmpeg.rs`. Everything here is pure: no DOM, no ffmpeg.
 
-export const MOTION_MODES = ["fast", "blockstats", "mestimate"];
+export type MotionMode = "fast" | "blockstats" | "mestimate";
+export const MOTION_MODES: readonly MotionMode[] = ["fast", "blockstats", "mestimate"];
 
-export function motionUnit(mode) {
+/** One decoded frame as reported by the analysis filter graph. */
+export interface RawFrame {
+  ptsTime: number | null;
+  key: boolean;
+  pict: string;
+  md: Record<string, number>;
+}
+
+/** A frame with motion, scene score, display duration and packet size. */
+export interface Frame {
+  t: number;
+  dur: number;
+  key: boolean;
+  pict: string;
+  motion: number;
+  score: number;
+  bits: number | null;
+}
+
+/** (pts seconds, size bytes) of one packet. */
+export type Packet = [number, number];
+
+export interface FrameContext {
+  mode: MotionMode;
+  /** Container start_time, subtracted from every timestamp. */
+  startTime: number;
+  fps: number;
+  meSize: [number, number];
+  srcWidth: number;
+}
+
+export interface GopStats {
+  i_frames: number;
+  p_frames: number;
+  b_frames: number;
+  avg_gop_frames: number;
+  min_gop_frames: number;
+  max_gop_frames: number;
+}
+
+export interface SeriesPoint {
+  t_s: number;
+  value: number;
+  pict_type: string;
+  bitrate_kbps: number;
+}
+
+export interface FrameSize {
+  t_s: number;
+  bytes: number;
+  pict_type: string;
+}
+
+export interface Scene {
+  index: number;
+  start_s: number;
+  end_s: number;
+  duration_s: number;
+  score: number;
+  mean_motion: number;
+  peak_motion: number;
+  thumb_data_uri: string | null;
+}
+
+export interface Motion {
+  mode: MotionMode;
+  unit: string;
+  p50: number;
+  p90: number;
+  max: number;
+  series: SeriesPoint[];
+}
+
+export interface MotionSummary {
+  p50: number;
+  p90: number;
+  max: number;
+}
+
+export interface AudioEnvelope {
+  min: number[];
+  max: number[];
+  rms: number[];
+}
+
+export interface AudioWave extends AudioEnvelope {
+  stream_index: number;
+  t0_s: number;
+  dt_s: number;
+}
+
+export interface StreamInfo {
+  index: number;
+  type: "video" | "audio" | "subtitle" | "other";
+  codec: string;
+  profile: string;
+  pix_fmt: string;
+  width: number;
+  height: number;
+  fps: number;
+  sample_rate_hz: number;
+  channels: number;
+  bitrate_bps: number;
+  attached_pic: boolean;
+}
+
+export interface ProbeFile {
+  container: string;
+  duration_s: number;
+  bitrate_bps: number;
+  size_bytes: number;
+}
+
+export interface Probe {
+  /** Container start_time. */
+  startTime: number;
+  file: ProbeFile;
+  streams: StreamInfo[];
+}
+
+export interface ToolInfo {
+  name: string;
+  version: string;
+  ffmpeg_version: string;
+  ffprobe_version: string;
+}
+
+export interface FileInfo {
+  path: string;
+  name: string;
+  size_bytes: number;
+  container: string;
+  duration_s: number;
+  bitrate_bps: number;
+}
+
+/** The payload embedded in the report, mirroring `model.rs`. */
+export interface Report {
+  tool: ToolInfo;
+  file: FileInfo;
+  streams: Array<Omit<StreamInfo, "attached_pic">>;
+  gop: GopStats;
+  motion: Motion;
+  scenes: Scene[];
+  frame_sizes: FrameSize[];
+  audio: AudioWave | null;
+}
+
+/** The subset of `ffprobe -print_format json` this module reads. */
+export interface ProbeJson {
+  format?: {
+    format_name?: string;
+    duration?: string | number;
+    bit_rate?: string | number;
+    size?: string | number;
+    start_time?: string | number;
+  };
+  streams?: Array<{
+    index?: number;
+    codec_type?: string;
+    codec_name?: string;
+    codec_tag_string?: string;
+    profile?: string;
+    pix_fmt?: string;
+    width?: number;
+    height?: number;
+    avg_frame_rate?: string;
+    r_frame_rate?: string;
+    sample_rate?: string | number;
+    channels?: number;
+    bit_rate?: string | number;
+    tags?: Record<string, string | number>;
+    disposition?: { attached_pic?: number };
+  }>;
+}
+
+export function motionUnit(mode: MotionMode): string {
   switch (mode) {
     case "blockstats":
       return "Δ block mean (8-bit)";
@@ -14,14 +191,14 @@ export function motionUnit(mode) {
   }
 }
 
-export function round(x, digits = 4) {
+export function round(x: number, digits = 4): number {
   if (!Number.isFinite(x)) return 0;
   const m = 10 ** digits;
   return Math.round(x * m) / m;
 }
 
 /** Text after `[Parsed_xxx_N @ 0x...] ` for a line from that filter. */
-export function filterBody(line, prefix) {
+export function filterBody(line: string, prefix: string): string | null {
   const p = line.indexOf(prefix);
   if (p < 0) return null;
   const rest = line.slice(p);
@@ -31,8 +208,8 @@ export function filterBody(line, prefix) {
 }
 
 /** Parse `key: value key2:value2 ...` (ffmpeg pads values after the colon). */
-export function parseKv(body) {
-  const out = {};
+export function parseKv(body: string): Record<string, string> {
+  const out: Record<string, string> = {};
   const toks = body.split(/\s+/).filter(Boolean);
   for (let i = 0; i < toks.length; i++) {
     const tok = toks[i];
@@ -52,72 +229,85 @@ export function parseKv(body) {
   return out;
 }
 
-const numOrNull = (v) => {
+const numOrNull = (v: unknown): number | null => {
   if (v === undefined || v === "" || v === null) return null;
   const n = Number(v);
   return Number.isFinite(n) ? n : null;
 };
 
 /**
- * Frames + filter metadata from ffmpeg's stderr, joined by pts when possible.
- * Mirrors `Tools::analyze`'s parsing: `showinfo` lines for the frame table,
- * `metadata=mode=print` blocks for the per-frame values.
+ * Incremental parser for ffmpeg's analysis stderr, joined by pts when
+ * possible. `showinfo` lines carry the frame table, `metadata=mode=print`
+ * blocks carry the per-frame values; a long analysis emits several lines per
+ * frame, so they are consumed as they arrive instead of being buffered.
  */
-export function parseFrames(lines) {
-  const frames = [];
-  const ptsOf = [];
-  const mdByPts = new Map();
-  const mdSeq = [];
-  let cur = null;
+export class FrameParser {
+  frames: RawFrame[] = [];
+  ptsOf: Array<number | undefined> = [];
+  mdByPts = new Map<number, Record<string, number>>();
+  mdSeq: Array<Record<string, number>> = [];
+  cur: { pts: number | undefined; md: Record<string, number> } | null = null;
 
-  const flush = () => {
-    if (!cur) return;
-    if (cur.pts !== undefined) mdByPts.set(cur.pts, cur.md);
-    mdSeq.push(cur.md);
-    cur = null;
-  };
+  flush(): void {
+    if (!this.cur) return;
+    if (this.cur.pts !== undefined) this.mdByPts.set(this.cur.pts, this.cur.md);
+    this.mdSeq.push(this.cur.md);
+    this.cur = null;
+  }
 
-  for (const raw of lines) {
+  /** Feed one stderr line. */
+  push(raw: string): void {
     const line = String(raw).replace(/\r$/, "");
     const info = filterBody(line, "[Parsed_showinfo_");
     if (info !== null) {
       if (info.startsWith("n:")) {
         const kv = parseKv(info);
         const pts = numOrNull(kv.pts);
-        const ptsTime = numOrNull(kv.pts_time);
-        frames.push({
-          ptsTime,
+        this.frames.push({
+          ptsTime: numOrNull(kv.pts_time),
           key: kv.iskey === "1",
           pict: (kv.type || "?").charAt(0),
           md: {},
         });
-        ptsOf.push(pts === null ? undefined : pts);
+        this.ptsOf.push(pts === null ? undefined : pts);
       }
-      continue;
+      return;
     }
-    const meta = filterBody(line, "[Parsed_metadata_");
-    if (meta !== null) {
-      if (meta.startsWith("frame:")) {
-        flush();
-        const pts = numOrNull(parseKv(meta).pts);
-        cur = { pts: pts === null ? undefined : pts, md: {} };
-      } else if (cur) {
-        const eq = meta.indexOf("=");
-        if (eq > 0) {
-          const k = meta.slice(0, eq).trim();
-          const v = Number(meta.slice(eq + 1).trim());
-          if (Number.isFinite(v)) cur.md[k] = v;
-        }
-      }
-    }
-  }
-  flush();
 
-  const usePts = ptsOf.every((p) => p !== undefined) && mdByPts.size === mdSeq.length;
-  frames.forEach((f, i) => {
-    f.md = (usePts ? mdByPts.get(ptsOf[i]) : mdSeq[i]) || {};
-  });
-  return frames;
+    const meta = filterBody(line, "[Parsed_metadata_");
+    if (meta === null) return;
+    if (meta.startsWith("frame:")) {
+      this.flush();
+      const pts = numOrNull(parseKv(meta).pts);
+      this.cur = { pts: pts === null ? undefined : pts, md: {} };
+      return;
+    }
+    if (!this.cur) return;
+    const eq = meta.indexOf("=");
+    if (eq <= 0) return;
+    const value = meta.slice(eq + 1).trim();
+    if (value === "") return;
+    const v = Number(value);
+    if (Number.isFinite(v)) this.cur.md[meta.slice(0, eq).trim()] = v;
+  }
+
+  /** Join metadata to frames by pts, or by sequence order as a fallback. */
+  finish(): RawFrame[] {
+    this.flush();
+    const { frames, ptsOf, mdByPts, mdSeq } = this;
+    const usePts = ptsOf.every((p) => p !== undefined) && mdByPts.size === mdSeq.length;
+    frames.forEach((f, i) => {
+      f.md = (usePts ? mdByPts.get(ptsOf[i]) : mdSeq[i]) || {};
+    });
+    return frames;
+  }
+}
+
+/** Convenience wrapper over `FrameParser` for an already-collected log. */
+export function parseFrames(lines: readonly string[]): RawFrame[] {
+  const parser = new FrameParser();
+  for (const raw of lines) parser.push(raw);
+  return parser.finish();
 }
 
 /**
@@ -125,7 +315,7 @@ export function parseFrames(lines) {
  * motion in px/frame, measured on uniformly scrolled `testsrc` (ffmpeg 7.1).
  * A zero vector still draws a dot (200); arrow heads appear above ~3 px.
  */
-const ME_CALIBRATION = [
+const ME_CALIBRATION: ReadonlyArray<readonly [number, number]> = [
   [200, 0],
   [335, 1],
   [470, 2],
@@ -133,7 +323,7 @@ const ME_CALIBRATION = [
   [1060, 6],
 ];
 
-export function inkToPx(ink) {
+export function inkToPx(ink: number): number {
   const c = ME_CALIBRATION;
   if (ink <= c[0][0]) return 0;
   for (let i = 1; i < c.length; i++) {
@@ -149,7 +339,7 @@ export function inkToPx(ink) {
 }
 
 /** Downscaled, even-sized geometry used by mestimate (<= 320 px wide). */
-export function meGeometry(w, h) {
+export function meGeometry(w: number, h: number): [number, number] {
   if (!w || !h) return [320, 180];
   const tw = Math.min(Math.max(w, 32), 320) & ~1;
   const th = Math.max(Math.round((((tw * h) / w) / 2)) * 2, 32);
@@ -157,12 +347,12 @@ export function meGeometry(w, h) {
 }
 
 /** Attach motion + scene score, fix timestamps and join packet sizes. */
-export function buildFrames(raw, packets, ctx) {
+export function buildFrames(raw: RawFrame[], packets: Packet[], ctx: FrameContext): Frame[] {
   const nominal = ctx.fps > 0 ? 1 / ctx.fps : 1 / 25;
   const [mw, mh] = ctx.meSize;
   const nVec = Math.max(1, Math.floor(mw / 16) * Math.floor(mh / 16));
   const meScale = mw > 0 ? Math.max(1, ctx.srcWidth) / mw : 1;
-  const frames = [];
+  const frames: Frame[] = [];
 
   for (let i = 0; i < raw.length; i++) {
     const r = raw[i];
@@ -215,7 +405,7 @@ export function buildFrames(raw, packets, ctx) {
 
   // Attach packet sizes by nearest presentation timestamp.
   const pk = packets
-    .map(([t, size]) => [t - ctx.startTime, size])
+    .map<Packet>(([t, size]) => [t - ctx.startTime, size])
     .sort((a, b) => a[0] - b[0]);
   if (pk.length) {
     for (const f of frames) {
@@ -238,8 +428,8 @@ export function buildFrames(raw, packets, ctx) {
   return frames;
 }
 
-export function gopStats(frames) {
-  const g = {
+export function gopStats(frames: Frame[]): GopStats {
+  const g: GopStats = {
     i_frames: 0,
     p_frames: 0,
     b_frames: 0,
@@ -252,7 +442,7 @@ export function gopStats(frames) {
     else if (f.pict === "P" || f.pict === "p" || f.pict === "S") g.p_frames++;
     else if (f.pict === "B" || f.pict === "b") g.b_frames++;
   }
-  const keys = [];
+  const keys: number[] = [];
   frames.forEach((f, i) => f.key && keys.push(i));
   // Complete GOPs only: keyframe to next keyframe.
   let lens = keys.slice(1).map((k, i) => k - keys[i]);
@@ -269,7 +459,7 @@ export function gopStats(frames) {
 }
 
 /** Linear-interpolated percentile of an ascending array. */
-export function percentile(sorted, p) {
+export function percentile(sorted: number[], p: number): number {
   if (!sorted.length) return 0;
   const pos = Math.min(Math.max(p, 0), 1) * (sorted.length - 1);
   const lo = Math.floor(pos);
@@ -277,7 +467,7 @@ export function percentile(sorted, p) {
   return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
 }
 
-export function motionSummary(frames) {
+export function motionSummary(frames: Frame[]): MotionSummary {
   const v = frames.map((f) => f.motion).sort((a, b) => a - b);
   return {
     p50: round(percentile(v, 0.5), 4),
@@ -287,19 +477,20 @@ export function motionSummary(frames) {
 }
 
 /** Bucket frames down to at most `maxPoints` samples. */
-export function series(frames, maxPoints) {
+export function series(frames: Frame[], maxPoints: number): SeriesPoint[] {
   if (!frames.length) return [];
   const bucket = Math.max(Math.ceil(frames.length / Math.max(1, maxPoints)), 1);
-  const out = [];
+  const out: SeriesPoint[] = [];
   for (let i = 0; i < frames.length; i += bucket) {
     const c = frames.slice(i, i + bucket);
     const value = c.reduce((a, f) => a + f.motion, 0) / c.length;
-    let pict;
+    let pict: string;
     if (c.length === 1) pict = c[0].pict;
     else if (c.some((f) => f.pict === "I")) pict = "I";
     else {
-      const count = (p) => c.filter((f) => f.pict === p).length;
-      pict = ["P", "B", "?"].reduce((a, b) => (count(b) > count(a) ? b : a));
+      const count = (p: string) => c.filter((f) => f.pict === p).length;
+      // Rust's `max_by_key` returns the last maximum on ties.
+      pict = ["P", "B", "?"].reduce((a, b) => (count(b) >= count(a) ? b : a));
     }
     if (!["I", "P", "B"].includes(pict)) pict = "?";
     const span = c.reduce((a, f) => a + f.dur, 0);
@@ -315,11 +506,11 @@ export function series(frames, maxPoints) {
 }
 
 /** Per-frame compressed sizes; each bucket keeps its largest frame. */
-export function frameSizes(frames, maxPoints) {
+export function frameSizes(frames: Frame[], maxPoints: number): FrameSize[] {
   const sized = frames.filter((f) => f.bits != null);
   if (!sized.length) return [];
   const bucket = Math.max(Math.ceil(sized.length / Math.max(1, maxPoints)), 1);
-  const out = [];
+  const out: FrameSize[] = [];
   for (let i = 0; i < sized.length; i += bucket) {
     const c = sized.slice(i, i + bucket);
     const f = c.reduce((a, b) => ((b.bits ?? 0) > (a.bits ?? 0) ? b : a));
@@ -333,13 +524,13 @@ export function frameSizes(frames, maxPoints) {
 }
 
 /** Split the analysed window into scenes at frames whose score >= threshold. */
-export function scenes(frames, threshold) {
+export function scenes(frames: Frame[], threshold: number): Scene[] {
   if (!frames.length) return [];
   const last = frames[frames.length - 1];
   const windowEnd = last.t + last.dur;
 
   // (frame index where the scene starts, cut score)
-  const starts = [[0, 0]];
+  const starts: Array<[number, number]> = [[0, 0]];
   for (let i = 1; i < frames.length; i++) {
     const f = frames[i];
     if (f.score > 0 && f.score >= threshold) starts.push([i, f.score]);
@@ -367,9 +558,9 @@ export function scenes(frames, threshold) {
   });
 }
 
-const str = (v) => (typeof v === "string" ? v : "");
+const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
-function num(v) {
+function num(v: unknown): number | null {
   if (typeof v === "number") return Number.isFinite(v) ? v : null;
   if (typeof v === "string" && v.trim() !== "") {
     const n = Number(v);
@@ -378,7 +569,7 @@ function num(v) {
   return null;
 }
 
-function parseRatio(s) {
+function parseRatio(s: unknown): number | null {
   if (typeof s !== "string") return null;
   const [n, d] = s.split("/").map(Number);
   if (!Number.isFinite(n) || !Number.isFinite(d) || d === 0) return null;
@@ -386,10 +577,13 @@ function parseRatio(s) {
 }
 
 /** ffprobe JSON -> file/stream info, same fields as `stream_info` in main.rs. */
-export function parseProbe(probe) {
+export function parseProbe(probe: ProbeJson): Probe {
   const fmt = probe.format || {};
-  const streams = (probe.streams || []).map((s) => {
-    const kind = ["video", "audio", "subtitle"].includes(s.codec_type) ? s.codec_type : "other";
+  const streams = (probe.streams || []).map((s): StreamInfo => {
+    const kind: StreamInfo["type"] =
+      s.codec_type === "video" || s.codec_type === "audio" || s.codec_type === "subtitle"
+        ? s.codec_type
+        : "other";
     const fps =
       [s.avg_frame_rate, s.r_frame_rate].map(parseRatio).find((f) => f && f > 0) || 0;
     const bitrate =
@@ -424,8 +618,8 @@ export function parseProbe(probe) {
 }
 
 /** `pts_time,dts_time,size` CSV from `ffprobe -of csv=p=0`. */
-export function parsePacketsCsv(text) {
-  const out = [];
+export function parsePacketsCsv(text: string): Packet[] {
+  const out: Packet[] = [];
   for (const line of text.split("\n")) {
     const f = line.trim().split(",");
     if (f.length < 3) continue;
@@ -441,14 +635,14 @@ export function parsePacketsCsv(text) {
  * Fold 8 kHz mono s16le PCM into (min, max, rms) buckets normalized to full
  * scale. Mirrors `Tools::audio_envelope`.
  */
-export function audioEnvelope(bytes, samplesPerBucket) {
+export function audioEnvelope(bytes: Uint8Array, samplesPerBucket: number): AudioEnvelope {
   const spb = Math.max(1, samplesPerBucket);
   const n = Math.floor(bytes.length / 2);
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const min = [];
-  const max = [];
-  const rms = [];
-  const q = (x) => Math.round(x * 1000) / 1000;
+  const min: number[] = [];
+  const max: number[] = [];
+  const rms: number[] = [];
+  const q = (x: number) => Math.round(x * 1000) / 1000;
   let lo = 32767;
   let hi = -32768;
   let sq = 0;
@@ -474,7 +668,7 @@ export function audioEnvelope(bytes, samplesPerBucket) {
 }
 
 /** `[[HH:]MM:]SS[.ms]` or plain seconds, as in cli.rs. */
-export function parseTime(input) {
+export function parseTime(input: string): number | null {
   const s = String(input).trim();
   if (!s) return null;
   const numOk = /^\d+(\.\d+)?$/;

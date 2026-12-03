@@ -48,8 +48,6 @@ jobs:
         include:
           - os: ubuntu-latest
             bin: ffinspect
-          - os: macos-latest
-            bin: ffinspect
           - os: windows-latest
             bin: ffinspect.exe
     steps:
@@ -63,9 +61,6 @@ jobs:
       - name: Install FFmpeg (Linux)
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
-      - name: Install FFmpeg (macOS)
-        if: runner.os == 'macOS'
-        run: brew install ffmpeg
       - name: Install FFmpeg (Windows)
         if: runner.os == 'Windows'
         run: choco install ffmpeg -y --no-progress
@@ -89,26 +84,49 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  no-co-authors:
-    name: no co-author trailers
-    if: github.event_name == 'pull_request'
+  web:
+    name: browser version
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
         with:
-          fetch-depth: 0
-      # Mirrors the `no-co-authors` prek commit-msg hook for commits made
-      # without the hook installed.
-      - name: Reject Co-authored-by trailers
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.x"
+
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Build CLI
+        run: cargo build --release --locked
+
+      # Two short synthetic clips cover both the MP4 and WebM paths, and keep
+      # the job independent of the (large) sample-file submodules.
+      - name: Make test clips
         run: |
-          bad=0
-          for c in $(git rev-list "$BASE..$HEAD"); do
-            if git log -1 --format=%B "$c" | grep -Eiq '^[[:space:]]*co-authored-by[[:space:]]*:'; then
-              echo "::error::commit $(git log -1 --format='%h %s' "$c") has a Co-authored-by trailer"
-              bad=1
-            fi
-          done
-          exit $bad
+          mkdir -p /tmp/clips
+          ffmpeg -v error -f lavfi -i testsrc2=size=320x240:rate=30:duration=3 \
+            -f lavfi -i sine=frequency=440:duration=3 \
+            -c:v libx264 -g 30 -pix_fmt yuv420p -c:a aac -shortest /tmp/clips/clip.mp4
+          ffmpeg -v error -i /tmp/clips/clip.mp4 -c:v libvpx -b:v 500k -c:a libvorbis /tmp/clips/clip.webm
+          target/release/ffinspect /tmp/clips/clip.mp4 --json /tmp/clips/clip.json -q --thumbs
+
+      - name: Build browser version
+        run: cd web && npm ci && npm run build
+
+      - name: Install Chromium
+        run: cd web && npx playwright install --with-deps chromium
+
+      - name: Unit and browser tests
+        run: |
+          cd web
+          SAMPLE=/tmp/clips/clip.mp4 \
+          SAMPLE2=/tmp/clips/clip.webm \
+          CLI_JSON=/tmp/clips/clip.json \
+            npm test

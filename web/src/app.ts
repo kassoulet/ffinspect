@@ -2,22 +2,42 @@
 //! reduces the same telemetry as the CLI, and hands the result to the existing
 //! report template. Nothing here talks to a server.
 
-import { FFmpeg, FFFSType } from "./vendor/ffmpeg/index.js";
+import { FFmpeg, FFFSType } from "@ffmpeg/ffmpeg";
+import type { LogEvent } from "@ffmpeg/ffmpeg";
 import {
   audioEnvelope,
   buildFrames,
   frameSizes,
+  FrameParser,
   gopStats,
   meGeometry,
+  MOTION_MODES,
   motionSummary,
   motionUnit,
-  parseFrames,
   parsePacketsCsv,
   parseProbe,
   parseTime,
   scenes as splitScenes,
   series,
 } from "./analyze.js";
+import type {
+  AudioWave,
+  Frame,
+  FrameSize,
+  Motion,
+  MotionMode,
+  Packet,
+  ProbeJson,
+  Report,
+  Scene,
+} from "./analyze.js";
+
+declare global {
+  interface Window {
+    ffinspectReports?: Array<{ name: string; report: Report }>;
+    ffinspectLastReport?: Report;
+  }
+}
 
 const VERSION = "0.1.0";
 // @ffmpeg/core 0.12.10 ships FFmpeg 5.1.4. Asking the binary for `-version`
@@ -29,9 +49,15 @@ const AUDIO_RATE = 8000;
 const MAX_POINTS = 2000;
 const INPUT_DIR = "/input";
 
-const $ = (sel) => document.querySelector(sel);
-const text = (v) => (typeof v === "string" ? v : new TextDecoder().decode(v));
-const fmtBytes = (b) => {
+function $<T extends Element = HTMLElement>(sel: string): T {
+  const node = document.querySelector<T>(sel);
+  if (!node) throw new Error(`missing element ${sel}`);
+  return node;
+}
+const text = (v: string | Uint8Array): string =>
+  typeof v === "string" ? v : new TextDecoder().decode(v);
+const errMessage = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+const fmtBytes = (b: number): string => {
   if (!b) return "–";
   const u = ["B", "KiB", "MiB", "GiB"];
   let i = 0;
@@ -41,7 +67,7 @@ const fmtBytes = (b) => {
   }
   return `${b.toFixed(i ? 1 : 0)} ${u[i]}`;
 };
-const fmtSecs = (s) => {
+const fmtSecs = (s: number): string => {
   if (!Number.isFinite(s) || s <= 0) return "–";
   const h = Math.floor(s / 3600);
   const m = Math.floor((s % 3600) / 60);
@@ -51,7 +77,33 @@ const fmtSecs = (s) => {
 
 /* ---------- engine ---------- */
 
-const engine = {
+export interface RunOptions {
+  mode: MotionMode;
+  threshold: number;
+  thumbs: boolean;
+  start: number | null;
+  duration: number | null;
+}
+
+export interface Hooks {
+  status: (message: string) => void;
+  progress: (fraction: number, phase?: string) => void;
+}
+
+interface Engine {
+  ffmpeg: FFmpeg | null;
+  lines: string[];
+  commands: string[][];
+  phase: "analyzing" | null;
+  onProgress: ((fraction: number) => void) | null;
+}
+
+interface AttachedInput {
+  path: string;
+  mounted: boolean;
+}
+
+const engine: Engine = {
   ffmpeg: null,
   lines: [],
   commands: [],
@@ -59,7 +111,13 @@ const engine = {
   onProgress: null,
 };
 
-async function loadEngine(status) {
+/** The loaded instance, or a clear error if a helper ran too early. */
+function ff(): FFmpeg {
+  if (!engine.ffmpeg) throw new Error("ffmpeg.wasm is not loaded");
+  return engine.ffmpeg;
+}
+
+async function loadEngine(status: (message: string) => void): Promise<FFmpeg> {
   if (engine.ffmpeg) return engine.ffmpeg;
   status("loading ffmpeg.wasm core (about 32 MB, once per session)");
   const ffmpeg = new FFmpeg();
@@ -80,73 +138,88 @@ async function loadEngine(status) {
   return ffmpeg;
 }
 
-const tail = (lines, n = 8) =>
+const tail = (lines: readonly string[], n = 8): string =>
   lines
     .map((l) => String(l).trim())
     .filter(Boolean)
     .slice(-n)
     .join(" | ") || "no diagnostic output";
 
-/** Collect the log lines of one command; the session keeps only a short tail. */
-async function withLogs(run) {
-  const lines = [];
-  const handler = ({ message }) => {
-    lines.push(message);
+/**
+ * Stream one command's log lines to `onLine` and keep only a short ring for
+ * diagnostics: long analyses emit several lines per frame, so buffering the
+ * whole stderr would be the largest allocation in the tab.
+ */
+async function withLogs<T>(
+  run: () => Promise<T>,
+  onLine?: (line: string) => void,
+): Promise<{ result: T; ring: string[] }> {
+  const ring: string[] = [];
+  const handler = ({ message }: LogEvent) => {
+    ring.push(message);
+    if (ring.length > 40) ring.shift();
     engine.lines.push(message);
     if (engine.lines.length > 400) engine.lines.shift();
+    onLine?.(message);
   };
-  engine.ffmpeg.on("log", handler);
+  const ffmpeg = ff();
+  ffmpeg.on("log", handler);
   try {
-    return { result: await run(), lines };
+    return { result: await run(), ring };
   } finally {
-    engine.ffmpeg.off("log", handler);
+    ffmpeg.off("log", handler);
   }
 }
 
-async function exec(args, label) {
+async function exec(
+  args: string[],
+  label: string,
+  onLine?: (line: string) => void,
+): Promise<void> {
   engine.commands.push(["ffmpeg", ...args]);
-  const { result: code, lines } = await withLogs(() => engine.ffmpeg.exec(args));
-  if (code !== 0) throw new Error(`ffmpeg ${label} failed (exit ${code}): ${tail(lines)}`);
-  return lines;
+  const { result: code, ring } = await withLogs(() => ff().exec(args), onLine);
+  if (code !== 0) throw new Error(`ffmpeg ${label} failed (exit ${code}): ${tail(ring)}`);
 }
 
-async function ffprobeJson(args, label) {
+async function ffprobeJson(args: string[], label: string): Promise<ProbeJson> {
   const out = `${label}.json`;
-  await engine.ffmpeg.deleteFile(out).catch(() => {});
+  const ffmpeg = ff();
+  await ffmpeg.deleteFile(out).catch(() => {});
   engine.commands.push(["ffprobe", ...args, "-o", out]);
   // ffmpeg.wasm returns -1 from ffprobe even on success; the output file is
   // the authoritative result.
-  await withLogs(() => engine.ffmpeg.ffprobe([...args, "-o", out]));
+  await withLogs(() => ffmpeg.ffprobe([...args, "-o", out]));
   try {
-    return JSON.parse(text(await engine.ffmpeg.readFile(out)));
-  } catch (e) {
+    return JSON.parse(text(await ffmpeg.readFile(out))) as ProbeJson;
+  } catch {
     throw new Error(`ffprobe could not read this file: ${tail(engine.lines, 6)}`);
   } finally {
-    await engine.ffmpeg.deleteFile(out).catch(() => {});
+    await ffmpeg.deleteFile(out).catch(() => {});
   }
 }
 
-async function ffprobeText(args, out) {
-  await engine.ffmpeg.deleteFile(out).catch(() => {});
+async function ffprobeText(args: string[], out: string): Promise<string> {
+  const ffmpeg = ff();
+  await ffmpeg.deleteFile(out).catch(() => {});
   engine.commands.push(["ffprobe", ...args, "-o", out]);
-  await withLogs(() => engine.ffmpeg.ffprobe([...args, "-o", out]));
+  await withLogs(() => ffmpeg.ffprobe([...args, "-o", out]));
   try {
-    return text(await engine.ffmpeg.readFile(out));
+    return text(await ffmpeg.readFile(out));
   } finally {
-    await engine.ffmpeg.deleteFile(out).catch(() => {});
+    await ffmpeg.deleteFile(out).catch(() => {});
   }
 }
 
 /* ---------- input ---------- */
 
-async function attachInput(file) {
-  const ffmpeg = engine.ffmpeg;
+async function attachInput(file: File): Promise<AttachedInput> {
+  const ffmpeg = ff();
   const ext = (file.name.match(/\.([a-z0-9]{1,5})$/i) || [])[1] || "bin";
   try {
     await ffmpeg.createDir(INPUT_DIR).catch(() => {});
     await ffmpeg.mount(FFFSType.WORKERFS, { files: [file] }, INPUT_DIR);
     return { path: `${INPUT_DIR}/${file.name}`, mounted: true };
-  } catch (e) {
+  } catch {
     // WORKERFS keeps the file out of wasm memory; fall back to a copy.
     const path = `input.${ext}`;
     await ffmpeg.writeFile(path, new Uint8Array(await file.arrayBuffer()));
@@ -154,15 +227,16 @@ async function attachInput(file) {
   }
 }
 
-async function detachInput(input) {
+async function detachInput(input: AttachedInput | null): Promise<void> {
   if (!input) return;
-  if (input.mounted) await engine.ffmpeg.unmount(INPUT_DIR).catch(() => {});
-  else await engine.ffmpeg.deleteFile(input.path).catch(() => {});
+  const ffmpeg = ff();
+  if (input.mounted) await ffmpeg.unmount(INPUT_DIR).catch(() => {});
+  else await ffmpeg.deleteFile(input.path).catch(() => {});
 }
 
 /* ---------- report ---------- */
 
-async function analyzeFile(file, opts, ui) {
+async function analyzeFile(file: File, opts: RunOptions, ui: Hooks): Promise<Report> {
   const ffmpeg = await loadEngine(ui.status);
   engine.onProgress = (p) => ui.progress(p);
   const input = await attachInput(file);
@@ -179,12 +253,19 @@ async function analyzeFile(file, opts, ui) {
     const audio = probe.streams.find((s) => s.type === "audio");
     if (!video && !audio) throw new Error("no audio or video stream found in this file");
 
-    let frames = [];
+    let frames: Frame[] = [];
     let gop = gopStats([]);
-    let motion = { mode: opts.mode, unit: motionUnit(opts.mode), p50: 0, p90: 0, max: 0, series: [] };
-    let sceneList = [];
-    let sizes = [];
-    let audioWave = null;
+    let motion: Motion = {
+      mode: opts.mode,
+      unit: motionUnit(opts.mode),
+      p50: 0,
+      p90: 0,
+      max: 0,
+      series: [],
+    };
+    let sceneList: Scene[] = [];
+    let sizes: FrameSize[] = [];
+    let audioWave: AudioWave | null = null;
 
     if (video) {
       const meSize = meGeometry(video.width, video.height);
@@ -199,7 +280,7 @@ async function analyzeFile(file, opts, ui) {
       })();
 
       ui.status("scanning packet sizes");
-      let packets = [];
+      let packets: Packet[] = [];
       try {
         const csv = await ffprobeText(
           [
@@ -213,7 +294,7 @@ async function analyzeFile(file, opts, ui) {
         );
         packets = parsePacketsCsv(csv);
       } catch (e) {
-        engine.lines.push(`packet scan skipped: ${e.message}`);
+        engine.lines.push(`packet scan skipped: ${errMessage(e)}`);
       }
 
       const seek = opts.start != null ? Math.max(0, opts.start - PREROLL_S) : null;
@@ -250,13 +331,13 @@ async function analyzeFile(file, opts, ui) {
         "-vf", chain,
         "-f", "null", "-",
       ];
-      let lines;
+      const parser = new FrameParser();
       try {
-        lines = await exec(args, "analysis pass");
+        await exec(args, "analysis pass", (line) => parser.push(line));
       } finally {
         engine.phase = null;
       }
-      const raw = parseFrames(lines);
+      const raw = parser.finish();
       if (!raw.length) throw new Error("no video frames decoded in the analysis window");
 
       frames = buildFrames(raw, packets, {
@@ -328,7 +409,10 @@ async function analyzeFile(file, opts, ui) {
       if (code === 0) {
         try {
           const pcm = await ffmpeg.readFile(out);
-          const env = audioEnvelope(pcm, spb);
+          const env = audioEnvelope(
+            typeof pcm === "string" ? new TextEncoder().encode(pcm) : pcm,
+            spb,
+          );
           if (env.min.length) {
             audioWave = {
               stream_index: audio.index,
@@ -338,13 +422,13 @@ async function analyzeFile(file, opts, ui) {
             };
           }
         } catch (e) {
-          engine.lines.push(`waveform skipped: ${e.message}`);
+          engine.lines.push(`waveform skipped: ${errMessage(e)}`);
         }
       }
       await ffmpeg.deleteFile(out).catch(() => {});
     }
 
-    const report = {
+    const report: Report = {
       tool: {
         name: "ffinspect",
         version: `web ${VERSION}`,
@@ -373,7 +457,8 @@ async function analyzeFile(file, opts, ui) {
   }
 }
 
-function base64(bytes) {
+function base64(data: string | Uint8Array): string {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
   let s = "";
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) {
@@ -382,7 +467,7 @@ function base64(bytes) {
   return btoa(s);
 }
 
-function reportHtml(template, report) {
+function reportHtml(template: string, report: Report): string {
   // Same escaping as report.rs: keep the payload inert inside <script>.
   const json = JSON.stringify(report).replace(/</g, "\\u003c").replace(/>/g, "\\u003e").replace(/&/g, "\\u0026");
   return template.replace("__FFINSPECT_DATA__", () => json);
@@ -390,32 +475,53 @@ function reportHtml(template, report) {
 
 /* ---------- UI ---------- */
 
-const ui = {
+type QueueState = "queued" | "running" | "done" | "failed";
+
+interface QueueItem {
+  id: number;
+  file: File;
+  state: QueueState;
+  report: Report | null;
+  html: string | null;
+  url: string | null;
+  size: number;
+  info: string;
+  error: string;
+}
+
+const ui: { items: QueueItem[]; nextId: number; template: string | null; busy: boolean } = {
   items: [],
   nextId: 1,
   template: null,
   busy: false,
 };
 
-const el = (tag, props = {}, ...kids) => {
+type Child = Node | string | null | undefined | false;
+
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  props: Record<string, unknown> = {},
+  ...kids: Child[]
+): HTMLElementTagNameMap[K] {
   const node = document.createElement(tag);
   for (const [k, v] of Object.entries(props)) {
-    if (k === "class") node.className = v;
-    else if (k === "text") node.textContent = v;
-    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
-    else if (v != null) node.setAttribute(k, v);
+    if (k === "class") node.className = String(v);
+    else if (k === "text") node.textContent = String(v);
+    else if (k === "onclick" && typeof v === "function")
+      node.addEventListener("click", v as EventListener);
+    else if (v != null) node.setAttribute(k, String(v));
   }
-  for (const kid of kids.flat()) if (kid != null) node.append(kid);
+  for (const kid of kids) if (kid != null && kid !== false) node.append(kid);
   return node;
-};
+}
 
-const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
+const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? "" : "s"}`;
 
-function status(msg) {
+function status(msg: string): void {
   $("#status").textContent = msg;
 }
 
-function setProgress(fraction) {
+function setProgress(fraction: number | null): void {
   const bar = $("#barfill");
   if (fraction == null) {
     bar.style.width = "100%";
@@ -426,18 +532,19 @@ function setProgress(fraction) {
   }
 }
 
-function showError(err) {
+function showError(err: unknown): void {
   $("#error").hidden = false;
-  $("#error-text").textContent = String(err.message || err);
+  $("#error-text").textContent = errMessage(err);
   $("#error-log").textContent = tail(engine.lines, 14);
   $("#progress-wrap").hidden = false;
   setProgress(null);
   status("stopped");
 }
 
-const reportFileName = (name) => `${name.replace(/\.[^.]+$/, "") || "report"}.ffinspect.html`;
+const reportFileName = (name: string): string =>
+  `${name.replace(/\.[^.]+$/, "") || "report"}.ffinspect.html`;
 
-function summaryLine(report, size, seconds) {
+function summaryLine(report: Report, size: number, seconds: number): string {
   const frames = report.gop.i_frames + report.gop.p_frames + report.gop.b_frames;
   return [
     fmtSecs(report.file.duration_s),
@@ -450,7 +557,7 @@ function summaryLine(report, size, seconds) {
 
 /* ---------- queue ---------- */
 
-function addFiles(fileList) {
+function addFiles(fileList: FileList | null | undefined): void {
   let added = 0;
   for (const file of Array.from(fileList || [])) {
     if (!(file instanceof File)) continue;
@@ -481,7 +588,7 @@ function addFiles(fileList) {
   render();
 }
 
-function itemRow(item) {
+function itemRow(item: QueueItem): HTMLElement {
   const ready = item.state === "done";
   const label =
     item.state === "running"
@@ -555,8 +662,8 @@ function itemRow(item) {
   );
 }
 
-function render() {
-  const queue = $("#queue");
+function render(): void {
+  const queue = $<HTMLUListElement>("#queue");
   queue.hidden = ui.items.length === 0;
   queue.replaceChildren(...ui.items.map(itemRow));
 
@@ -564,9 +671,9 @@ function render() {
   const finished = ui.items.filter((it) => it.state === "done" || it.state === "failed").length;
   const total = ui.items.reduce((sum, it) => sum + it.file.size, 0);
 
-  $("#run").disabled = ui.busy || queued === 0;
+  $<HTMLButtonElement>("#run").disabled = ui.busy || queued === 0;
   $("#run").textContent = queued ? `Generate ${plural(queued, "report")}` : "Generate reports";
-  $("#clear").disabled = ui.busy || finished === 0;
+  $<HTMLButtonElement>("#clear").disabled = ui.busy || finished === 0;
   $("#hint").textContent = ui.items.length
     ? `${plural(ui.items.length, "file")} · ${fmtBytes(total)}`
     : "No file selected";
@@ -581,42 +688,54 @@ function render() {
 
 /* ---------- preview ---------- */
 
-function openPreview(item) {
+function openPreview(item: QueueItem): void {
   if (!item.html || !item.url) return;
   $("#pv-name").textContent = item.file.name;
-  const dl = $("#pv-download");
+  const dl = $<HTMLAnchorElement>("#pv-download");
   dl.href = item.url;
   dl.setAttribute("download", reportFileName(item.file.name));
-  $("#pv-frame").srcdoc = item.html;
-  const dialog = $("#preview");
+  $<HTMLIFrameElement>("#pv-frame").srcdoc = item.html;
+  const dialog = $<HTMLDialogElement>("#preview");
   if (!dialog.open) dialog.showModal();
 }
 
-function closePreview() {
-  const dialog = $("#preview");
+function closePreview(): void {
+  const dialog = $<HTMLDialogElement>("#preview");
   if (dialog.open) dialog.close();
 }
 
 /* ---------- run ---------- */
 
-function readOptions() {
-  const startRaw = $("#opt-start").value.trim();
-  const durRaw = $("#opt-duration").value.trim();
+type OptionsResult = { ok: true; opts: RunOptions } | { ok: false; error: string };
+
+function readOptions(): OptionsResult {
+  const startRaw = $<HTMLInputElement>("#opt-start").value.trim();
+  const durRaw = $<HTMLInputElement>("#opt-duration").value.trim();
   const start = startRaw ? parseTime(startRaw) : null;
   const duration = durRaw ? parseTime(durRaw) : null;
-  if (startRaw && start == null) return { error: "start must be seconds or HH:MM:SS" };
+  if (startRaw && start == null) return { ok: false, error: "start must be seconds or HH:MM:SS" };
   if (durRaw && (duration == null || duration <= 0))
-    return { error: "duration must be seconds or HH:MM:SS" };
+    return { ok: false, error: "duration must be seconds or HH:MM:SS" };
+  const thresholdRaw = $<HTMLInputElement>("#opt-threshold").value.trim();
+  const threshold = thresholdRaw === "" ? 0.35 : Number(thresholdRaw);
+  if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1)
+    return { ok: false, error: "scene cut threshold must be within 0..1" };
+  const modeRaw = $<HTMLSelectElement>("#opt-mode").value;
+  if (!MOTION_MODES.includes(modeRaw as MotionMode))
+    return { ok: false, error: "unknown motion metric" };
   return {
-    mode: $("#opt-mode").value,
-    threshold: Number($("#opt-threshold").value) || 0.35,
-    thumbs: $("#opt-thumbs").checked,
-    start,
-    duration,
+    ok: true,
+    opts: {
+      mode: modeRaw as MotionMode,
+      threshold,
+      thumbs: $<HTMLInputElement>("#opt-thumbs").checked,
+      start,
+      duration,
+    },
   };
 }
 
-async function finishItem(item, report) {
+async function finishItem(item: QueueItem, report: Report): Promise<void> {
   if (!ui.template) {
     const res = await fetch("./report-template.html");
     if (!res.ok) throw new Error(`could not load the report template (HTTP ${res.status})`);
@@ -633,14 +752,15 @@ async function finishItem(item, report) {
   window.ffinspectLastReport = report;
 }
 
-async function runQueue() {
+async function runQueue(): Promise<void> {
   if (ui.busy) return;
   $("#error").hidden = true;
-  const opts = readOptions();
-  if (opts.error) {
-    showError(new Error(opts.error));
+  const parsed = readOptions();
+  if (!parsed.ok) {
+    showError(new Error(parsed.error));
     return;
   }
+  const opts = parsed.opts;
   const todo = ui.items.filter((it) => it.state === "queued");
   if (!todo.length) return;
 
@@ -653,24 +773,27 @@ async function runQueue() {
 
   for (let n = 0; n < todo.length; n++) {
     const item = todo[n];
+    // The queue can be edited while it runs; removed files are skipped.
+    if (!ui.items.includes(item)) continue;
     item.state = "running";
     item.info = "";
     item.error = "";
     render();
     const started = performance.now();
-    const hooks = {
+    const hooks: Hooks = {
       status: (msg) => status(`file ${n + 1} of ${todo.length} · ${msg}`),
       progress: (f) => setProgress((n + f) / todo.length),
     };
     try {
       const report = await analyzeFile(item.file, opts, hooks);
+      if (!ui.items.includes(item)) continue;
       await finishItem(item, report);
       item.info = summaryLine(report, item.size, (performance.now() - started) / 1000);
       done++;
     } catch (e) {
       failed++;
       item.state = "failed";
-      item.error = String(e.message || e);
+      item.error = errMessage(e);
       item.info = fmtBytes(item.file.size);
     }
     render();
@@ -684,21 +807,21 @@ async function runQueue() {
 
 /* ---------- wiring ---------- */
 
-function wire() {
-  const input = $("#file-input");
+function wire(): void {
+  const input = $<HTMLInputElement>("#file-input");
   input.addEventListener("change", () => {
     addFiles(input.files);
     input.value = "";
   });
 
   const drop = $("#drop");
-  for (const ev of ["dragenter", "dragover"]) {
+  for (const ev of ["dragenter", "dragover"] as const) {
     drop.addEventListener(ev, (e) => {
       e.preventDefault();
       drop.classList.add("over");
     });
   }
-  for (const ev of ["dragleave", "drop"]) {
+  for (const ev of ["dragleave", "drop"] as const) {
     drop.addEventListener(ev, (e) => {
       e.preventDefault();
       drop.classList.remove("over");
@@ -710,8 +833,8 @@ function wire() {
     window.addEventListener(ev, (e) => e.preventDefault());
   }
 
-  $("#run").addEventListener("click", runQueue);
-  $("#clear").addEventListener("click", () => {
+  $<HTMLButtonElement>("#run").addEventListener("click", runQueue);
+  $<HTMLButtonElement>("#clear").addEventListener("click", () => {
     for (const it of ui.items) {
       if ((it.state === "done" || it.state === "failed") && it.url) URL.revokeObjectURL(it.url);
     }
@@ -721,9 +844,9 @@ function wire() {
   });
 
   $("#pv-close").addEventListener("click", closePreview);
-  $("#preview").addEventListener("close", () => {
+  $<HTMLDialogElement>("#preview").addEventListener("close", () => {
     // Release the iframe document; the HTML stays in the queue item.
-    $("#pv-frame").removeAttribute("srcdoc");
+    $<HTMLIFrameElement>("#pv-frame").removeAttribute("srcdoc");
   });
 }
 

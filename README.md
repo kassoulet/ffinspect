@@ -116,10 +116,15 @@ cd web && npm install && npm run build
 cd dist && python3 -m http.server 8000     # http://localhost:8000
 ```
 
-`npm test` (after `npx playwright install chromium`) queues two samples in
-headless Chromium, previews and downloads a report, reopens it and compares GOP,
-scene and frame-size counts against the CLI's `--json` output when `CLI_JSON` is
-set.
+The page is TypeScript (`web/src/app.ts`, `web/src/analyze.ts`); `npm run build`
+type-checks it with `tsc`, then emits `web/dist`. Asset URLs carry a content
+hash, so a redeployed page cannot load a cached module from an older build.
+
+`npm test` (after `npx playwright install chromium`) builds, runs the parser
+unit tests, then queues two samples in headless Chromium, previews and downloads
+a report, reopens it and compares GOP, scene and frame-size counts against the
+CLI's `--json` output when `CLI_JSON` is set. The CI `web` job runs the same
+suite on two generated clips, so it does not need the sample submodules.
 
 Notes for maintenance: it uses the single-threaded `@ffmpeg/core` build (32 MB,
 loaded once), so no `SharedArrayBuffer` or COOP/COEP headers are needed and it
