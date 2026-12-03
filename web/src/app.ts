@@ -377,11 +377,13 @@ async function analyzeFile(file: File, opts: RunOptions, ui: Hooks): Promise<Rep
           ];
           engine.commands.push(["ffmpeg", ...args]);
           const code = await ffmpeg.exec(args);
-          if (code === 0) {
+          if (code !== 0) {
+            engine.lines.push(`thumbnail skipped for scene ${i + 1}: ffmpeg exited ${code}`);
+          } else {
             try {
               s.thumb_data_uri = `data:image/jpeg;base64,${base64(await ffmpeg.readFile(out))}`;
-            } catch {
-              /* thumbnail is optional */
+            } catch (e) {
+              engine.lines.push(`thumbnail skipped for scene ${i + 1}: ${errMessage(e)}`);
             }
           }
           await ffmpeg.deleteFile(out).catch(() => {});
@@ -482,7 +484,6 @@ interface QueueItem {
   file: File;
   state: QueueState;
   report: Report | null;
-  html: string | null;
   url: string | null;
   size: number;
   info: string;
@@ -573,7 +574,6 @@ function addFiles(fileList: FileList | null | undefined): void {
       file,
       state: "queued",
       report: null,
-      html: null,
       url: null,
       size: 0,
       info: "",
@@ -689,12 +689,14 @@ function render(): void {
 /* ---------- preview ---------- */
 
 function openPreview(item: QueueItem): void {
-  if (!item.html || !item.url) return;
+  if (!item.url) return;
   $("#pv-name").textContent = item.file.name;
   const dl = $<HTMLAnchorElement>("#pv-download");
   dl.href = item.url;
   dl.setAttribute("download", reportFileName(item.file.name));
-  $<HTMLIFrameElement>("#pv-frame").srcdoc = item.html;
+  // Render from the blob that Download/Open already use, so the report HTML
+  // is not kept in memory a second time.
+  $<HTMLIFrameElement>("#pv-frame").src = item.url;
   const dialog = $<HTMLDialogElement>("#preview");
   if (!dialog.open) dialog.showModal();
 }
@@ -744,7 +746,6 @@ async function finishItem(item: QueueItem, report: Report): Promise<void> {
   const html = reportHtml(ui.template, report);
   const blob = new Blob([html], { type: "text/html" });
   item.report = report;
-  item.html = html;
   item.size = blob.size;
   item.url = URL.createObjectURL(blob);
   item.state = "done";
@@ -845,8 +846,8 @@ function wire(): void {
 
   $("#pv-close").addEventListener("click", closePreview);
   $<HTMLDialogElement>("#preview").addEventListener("close", () => {
-    // Release the iframe document; the HTML stays in the queue item.
-    $<HTMLIFrameElement>("#pv-frame").removeAttribute("srcdoc");
+    // Release the iframe document; the report stays downloadable via its blob.
+    $<HTMLIFrameElement>("#pv-frame").src = "about:blank";
   });
 }
 

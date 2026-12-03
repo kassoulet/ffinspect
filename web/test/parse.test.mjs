@@ -2,7 +2,7 @@
 // module in dist/, i.e. the code the page actually ships.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FrameParser, parseFrames, series } from "../dist/analyze.js";
+import { FrameParser, parseFrames, parseTime, series } from "../dist/analyze.js";
 
 const showinfo = (n, pts, time, type, key) =>
   `[Parsed_showinfo_1 @ 0x10433e0] n:${String(n).padStart(4)} pts:${String(pts).padStart(8)} ` +
@@ -72,6 +72,19 @@ test("falls back to sequence order when showinfo carries no pts", () => {
     frames.map((f) => f.md["lavfi.scene_score"]),
     [0.5, 0.25],
   );
+});
+
+test("parseTime matches the CLI's accepted forms", () => {
+  assert.equal(parseTime("12"), 12);
+  assert.equal(parseTime("12.5"), 12.5);
+  assert.equal(parseTime(".5"), 0.5);
+  assert.equal(parseTime("1."), 1);
+  assert.equal(parseTime(" 01:02:03.250 "), 3723.25);
+  assert.equal(parseTime("2:03"), 123);
+  assert.equal(parseTime("1:02.5"), 62.5);
+  for (const bad of ["", "-1", "abc", "1:60", "1:2:3:4", "inf", "nan", "1e3", "1:", ":5", "."]) {
+    assert.equal(parseTime(bad), null, bad);
+  }
 });
 
 test("series keeps the last picture type on a tie, like Rust's max_by_key", () => {

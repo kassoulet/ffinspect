@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
-import { mkdtemp, readFile, stat } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -122,6 +122,29 @@ assert.equal(await reportPage.locator("#streams .card").count(), report.streams.
 assert.ok(await reportPage.locator("#gop .bar").count(), "GOP bar drawn");
 assert.equal(await reportPage.locator("#stable tbody tr").count(), Math.max(1, report.scenes.length));
 assert.deepEqual(reportErrors, []);
+
+// Regression: a queued file removed before the run must be skipped, and a
+// scene threshold of 0 must be accepted rather than coerced to the default.
+const removed = join(dir, `removed-${basename(sample)}`);
+await copyFile(sample, removed);
+await page.goto(base, { waitUntil: "load" });
+await page.setInputFiles("#file-input", [sample, removed]);
+assert.equal(await page.locator(".item").count(), 2);
+await page.locator(".item").nth(1).locator('[data-act="remove"]').click();
+assert.equal(await page.locator(".item").count(), 1, "removed file leaves the queue");
+await page.click(".opts > summary");
+await page.fill("#opt-threshold", "0");
+await page.click("#run");
+await page.waitForFunction(
+  () => document.querySelectorAll('.item[data-state="done"]').length === 1,
+  null,
+  { timeout: 300000 },
+);
+const rerun = await page.evaluate(() => window.ffinspectReports);
+assert.equal(rerun.length, 1, "only the remaining file is analysed");
+assert.equal(rerun[0].name, basename(sample));
+assert.ok(rerun[0].report.scenes.length >= 1, "threshold 0 produces scenes");
+assert.equal(await page.locator("#error").isHidden(), true, "threshold 0 is accepted");
 
 if (cliJson) {
   const cli = JSON.parse(await readFile(cliJson, "utf8"));

@@ -667,24 +667,30 @@ export function audioEnvelope(bytes: Uint8Array, samplesPerBucket: number): Audi
   return { min, max, rms };
 }
 
-/** `[[HH:]MM:]SS[.ms]` or plain seconds, as in cli.rs. */
+/**
+ * `[[HH:]MM:]SS[.ms]` or plain seconds, mirroring `parse_time` in cli.rs:
+ * only the last field may be fractional, and `.5` / `1.` are valid numbers.
+ */
 export function parseTime(input: string): number | null {
-  const s = String(input).trim();
+  const s = input.trim();
   if (!s) return null;
-  const numOk = /^\d+(\.\d+)?$/;
+  const isNum = (p: string, frac: boolean): boolean =>
+    p !== "" && (frac ? /^(?:\d+(?:\.\d*)?|\.\d+)$/.test(p) : /^\d+$/.test(p));
+  let total: number;
   if (s.includes(":")) {
     const parts = s.split(":");
     if (parts.length > 3) return null;
-    let total = 0;
+    total = 0;
     for (let i = 0; i < parts.length; i++) {
       const last = i === parts.length - 1;
-      const ok = last ? numOk.test(parts[i]) : /^\d+$/.test(parts[i]);
-      if (!ok) return null;
+      if (!isNum(parts[i], last)) return null;
       const x = Number(parts[i]);
       if (i > 0 && x >= 60) return null;
       total = total * 60 + x;
     }
-    return total;
+  } else {
+    if (!isNum(s, true)) return null;
+    total = Number(s);
   }
-  return numOk.test(s) ? Number(s) : null;
+  return Number.isFinite(total) && total >= 0 ? total : null;
 }
