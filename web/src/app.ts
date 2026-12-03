@@ -87,7 +87,11 @@ export interface RunOptions {
 
 export interface Hooks {
   status: (message: string) => void;
+  /** Enter a named step; the row shows it while it runs. */
+  phase?: (phase: string) => void;
   progress: (fraction: number, phase?: string) => void;
+  /** Core download fraction and status line, separate from analysis progress. */
+  engineProgress?: (fraction: number | null, message: string) => void;
 }
 
 interface Engine {
@@ -117,9 +121,78 @@ function ff(): FFmpeg {
   return engine.ffmpeg;
 }
 
-async function loadEngine(status: (message: string) => void): Promise<FFmpeg> {
+type EngineProgress = (fraction: number | null, message: string) => void;
+
+/** Read a response while reporting how many bytes have arrived. */
+async function fetchBlob(
+  url: URL,
+  onBytes?: (loaded: number, total: number) => void,
+): Promise<Blob> {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`HTTP ${res.status} for ${url.pathname}`);
+  const total = Number(res.headers.get("content-length")) || 0;
+  if (!res.body) {
+    const blob = await res.blob();
+    onBytes?.(blob.size, blob.size);
+    return blob;
+  }
+  const reader = res.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let loaded = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (!value) continue;
+    chunks.push(value);
+    loaded += value.byteLength;
+    onBytes?.(loaded, total);
+  }
+  const type = url.pathname.endsWith(".wasm") ? "application/wasm" : "text/javascript";
+  return new Blob(chunks as BlobPart[], { type });
+}
+
+/**
+ * Prefetch the core so its download reports bytes, then hand ffmpeg.wasm blob
+ * URLs. Blob URLs are revoked after `load()`, when the worker has read both.
+ */
+async function downloadCore(
+  status: (message: string) => void,
+  onProgress?: EngineProgress,
+): Promise<{ coreURL: string; wasmURL: string; revoke: () => void }> {
+  const mb = (n: number) => (n / 1048576).toFixed(1);
+  status("loading the ffmpeg core loader");
+  const coreBlob = await fetchBlob(new URL("./vendor/core/ffmpeg-core.js", location.href));
+  onProgress?.(0, "downloading the ffmpeg.wasm core (about 32 MB, once per session)");
+  const wasmBlob = await fetchBlob(
+    new URL("./vendor/core/ffmpeg-core.wasm", location.href),
+    (loaded, total) => {
+      if (total > 0) {
+        onProgress?.(
+          loaded / total,
+          `downloading the ffmpeg.wasm core — ${mb(loaded)} / ${mb(total)} MB (${Math.round((loaded / total) * 100)}%)`,
+        );
+      } else {
+        onProgress?.(null, `downloading the ffmpeg.wasm core — ${mb(loaded)} MB`);
+      }
+    },
+  );
+  const coreURL = URL.createObjectURL(coreBlob);
+  const wasmURL = URL.createObjectURL(wasmBlob);
+  return {
+    coreURL,
+    wasmURL,
+    revoke: () => {
+      URL.revokeObjectURL(coreURL);
+      URL.revokeObjectURL(wasmURL);
+    },
+  };
+}
+
+async function loadEngine(
+  status: (message: string) => void,
+  onProgress?: EngineProgress,
+): Promise<FFmpeg> {
   if (engine.ffmpeg) return engine.ffmpeg;
-  status("loading ffmpeg.wasm core (about 32 MB, once per session)");
   const ffmpeg = new FFmpeg();
   ffmpeg.on("log", ({ message }) => {
     engine.lines.push(message);
@@ -130,10 +203,27 @@ async function loadEngine(status: (message: string) => void): Promise<FFmpeg> {
       engine.onProgress(Math.min(1, Math.max(0, progress)));
     }
   });
-  await ffmpeg.load({
+  const direct = {
     coreURL: new URL("./vendor/core/ffmpeg-core.js", location.href).href,
     wasmURL: new URL("./vendor/core/ffmpeg-core.wasm", location.href).href,
-  });
+  };
+  let prefetched: { coreURL: string; wasmURL: string; revoke: () => void } | null = null;
+  try {
+    prefetched = await downloadCore(status, onProgress);
+  } catch (e) {
+    // A proxy without streaming, or an opaque response: the worker can still
+    // load the URLs directly, just without byte progress.
+    engine.lines.push(`core prefetch skipped: ${errMessage(e)}`);
+    onProgress?.(null, "loading the ffmpeg.wasm core (about 32 MB, once per session)");
+  }
+  try {
+    await ffmpeg.load({
+      coreURL: prefetched?.coreURL ?? direct.coreURL,
+      wasmURL: prefetched?.wasmURL ?? direct.wasmURL,
+    });
+  } finally {
+    prefetched?.revoke();
+  }
   engine.ffmpeg = ffmpeg;
   return ffmpeg;
 }
@@ -237,10 +327,11 @@ async function detachInput(input: AttachedInput | null): Promise<void> {
 /* ---------- report ---------- */
 
 async function analyzeFile(file: File, opts: RunOptions, ui: Hooks): Promise<Report> {
-  const ffmpeg = await loadEngine(ui.status);
-  engine.onProgress = (p) => ui.progress(p);
+  const ffmpeg = await loadEngine(ui.status, ui.engineProgress);
+  engine.onProgress = (p) => ui.progress(p, "decoding video");
   const input = await attachInput(file);
   try {
+    ui.phase?.("reading metadata");
     ui.status("reading container and stream metadata");
     const probeRaw = await ffprobeJson(
       ["-v", "error", "-print_format", "json", "-show_format", "-show_streams", input.path],
@@ -279,6 +370,7 @@ async function analyzeFile(file: File, opts: RunOptions, ui: Hooks): Promise<Rep
         return `${s}%${d}`;
       })();
 
+      ui.phase?.("scanning packets");
       ui.status("scanning packet sizes");
       let packets: Packet[] = [];
       try {
@@ -316,7 +408,7 @@ async function analyzeFile(file: File, opts: RunOptions, ui: Hooks): Promise<Rep
             : `${head},scdet=threshold=100,metadata=mode=print`;
 
       engine.phase = "analyzing";
-      ui.progress(0);
+      ui.progress(0, "decoding video");
       ui.status(
         `analyzing stream #${video.index} (${video.codec} ${video.width}×${video.height}, ${opts.mode} motion)`,
       );
@@ -360,6 +452,7 @@ async function analyzeFile(file: File, opts: RunOptions, ui: Hooks): Promise<Rep
       sizes = frameSizes(frames, MAX_POINTS);
 
       if (opts.thumbs && sceneList.length) {
+        ui.phase?.("thumbnails");
         ui.status(`extracting ${sceneList.length} scene thumbnail${sceneList.length === 1 ? "" : "s"}`);
         const width = 160;
         for (let i = 0; i < sceneList.length; i++) {
@@ -394,6 +487,7 @@ async function analyzeFile(file: File, opts: RunOptions, ui: Hooks): Promise<Rep
     }
 
     if (audio) {
+      ui.phase?.("decoding audio");
       const windowLen = opts.duration ?? Math.max(0, probe.file.duration_s - (opts.start ?? 0));
       const spb = windowLen > 0 ? Math.max(1, Math.ceil((windowLen * AUDIO_RATE) / MAX_POINTS)) : AUDIO_RATE / 20;
       ui.status("decoding the audio waveform");
@@ -431,6 +525,7 @@ async function analyzeFile(file: File, opts: RunOptions, ui: Hooks): Promise<Rep
       await ffmpeg.deleteFile(out).catch(() => {});
     }
 
+    ui.phase?.("building report");
     const report: Report = {
       tool: {
         name: "ffinspect",
@@ -486,8 +581,12 @@ interface QueueItem {
   state: QueueState;
   report: Report | null;
   url: string | null;
-  /** Fraction of the current analysis, or null when not running. */
+  /** Furthest overall fraction reached (drives the progress bar). */
   progress: number | null;
+  /** Current step, shown on the row. */
+  phase: string | null;
+  /** Fraction within the current phase, for the row's percentage. */
+  phaseProgress: number | null;
   size: number;
   info: string;
   error: string;
@@ -579,6 +678,8 @@ function addFiles(fileList: FileList | null | undefined): void {
       report: null,
       url: null,
       progress: null,
+      phase: null,
+      phaseProgress: null,
       size: 0,
       info: "",
       error: "",
@@ -594,9 +695,10 @@ function addFiles(fileList: FileList | null | undefined): void {
 
 function stateLabel(item: QueueItem): string {
   if (item.state === "running") {
-    return item.progress != null && item.progress > 0
-      ? `analysing… ${Math.round(item.progress * 100)}%`
-      : "analysing…";
+    const what = item.phase ?? "analysing";
+    return item.phaseProgress != null
+      ? `${what} ${Math.round(item.phaseProgress * 100)}%`
+      : `${what}…`;
   }
   if (item.state === "done") return "ready";
   if (item.state === "failed") return "failed";
@@ -639,6 +741,8 @@ function itemRow(item: QueueItem): HTMLElement {
             item.error = "";
             item.info = "";
             item.progress = null;
+            item.phase = null;
+            item.phaseProgress = null;
             render();
           },
         },
@@ -797,17 +901,41 @@ async function runQueue(): Promise<void> {
     item.info = "";
     item.error = "";
     item.progress = 0;
+    item.phase = null;
+    item.phaseProgress = null;
     render();
     const started = performance.now();
+    let lastEnginePct: number | null | undefined;
     const hooks: Hooks = {
       status: (msg) => status(`file ${n + 1} of ${todo.length} · ${msg}`),
-      progress: (f) => {
-        // Thumbnail passes report their own fraction after the analysis hit 1;
-        // keep the furthest point so the row never runs backwards.
+      engineProgress: (f, msg) => {
+        const pct = f == null ? null : Math.round(f * 100);
+        if (pct === lastEnginePct) return;
+        lastEnginePct = pct;
+        item.phase = "loading core";
+        item.phaseProgress = f;
+        setProgress(f);
+        paintItemState(item);
+        status(`file ${n + 1} of ${todo.length} · ${msg}`);
+      },
+      phase: (phase) => {
+        item.phase = phase;
+        item.phaseProgress = null;
+        paintItemState(item);
+      },
+      progress: (f, phase) => {
         const frac = Math.min(1, Math.max(0, f));
+        // The bar keeps the furthest point; the row shows the current phase.
         item.progress = Math.max(item.progress ?? 0, frac);
+        item.phaseProgress = frac;
+        if (phase) item.phase = phase;
         setProgress((n + item.progress) / todo.length);
         paintItemState(item);
+        if (item.phase && item.phase !== "thumbnails") {
+          status(
+            `file ${n + 1} of ${todo.length} · ${item.phase} — ${Math.round(frac * 100)}%`,
+          );
+        }
       },
     };
     try {
@@ -815,12 +943,16 @@ async function runQueue(): Promise<void> {
       if (!ui.items.includes(item)) continue;
       await finishItem(item, report);
       item.progress = null;
+      item.phase = null;
+      item.phaseProgress = null;
       item.info = summaryLine(report, item.size, (performance.now() - started) / 1000);
       done++;
     } catch (e) {
       failed++;
       item.state = "failed";
       item.progress = null;
+      item.phase = null;
+      item.phaseProgress = null;
       item.error = errMessage(e);
       item.info = fmtBytes(item.file.size);
     }

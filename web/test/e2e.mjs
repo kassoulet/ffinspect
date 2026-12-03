@@ -3,7 +3,7 @@
 // reopen it, and compare the reduced telemetry with the CLI's JSON.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { createReadStream, existsSync } from "node:fs";
+import { createReadStream, existsSync, statSync } from "node:fs";
 import { copyFile, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, join, normalize } from "node:path";
@@ -38,7 +38,11 @@ const server = createServer((req, res) => {
     res.writeHead(404).end("not found");
     return;
   }
-  res.writeHead(200, { "content-type": types[extname(file)] || "application/octet-stream" });
+  res.writeHead(200, {
+    "content-type": types[extname(file)] || "application/octet-stream",
+    // GitHub Pages sends this; the core download progress needs it.
+    "content-length": statSync(file).size,
+  });
   createReadStream(file).pipe(res);
 });
 await new Promise((r) => server.listen(0, "127.0.0.1", r));

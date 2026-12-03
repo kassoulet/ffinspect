@@ -139,4 +139,7 @@ the same core and writes with `-o` because its stdout is not exposed. Calling
 of the session, so the page labels its FFmpeg 5.1.4 build instead of asking it.
 The analysis pass must leave ffmpeg's stats enabled: `-nostats` also suppresses
 the lines ffmpeg.wasm turns into `progress` events, leaving the queue row and
-progress bar frozen.
+progress bar frozen. The core is prefetched with a streaming reader so the
+status line can show `x / y MB (n%)`; it reaches the worker as blob URLs, with
+direct URLs as the fallback when streaming is unavailable. The queue row names
+the current phase (metadata, packet scan, decoding video, thumbnails, audio).
