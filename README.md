@@ -106,18 +106,20 @@ regenerate. Add one by running ffinspect, then passing the report through
 ## Browser version
 
 `web/` is a static page that runs the same analysis with
-[ffmpeg.wasm](https://ffmpegwasm.netlify.app/): drop a video, then open or
-download the same self-contained HTML report. Decoding happens inside the tab —
-the file is never uploaded, there is no server component and no logging.
+[ffmpeg.wasm](https://ffmpegwasm.netlify.app/): drop one or more videos, preview
+each report in the page, then open or download the same self-contained HTML
+report. Decoding happens inside the tab — the files are never uploaded, there
+is no server component and no logging.
 
 ```sh
 cd web && npm install && npm run build
 cd dist && python3 -m http.server 8000     # http://localhost:8000
 ```
 
-`npm test` (after `npx playwright install chromium`) drives the page in
-headless Chromium, downloads the report, reopens it and compares GOP, scene and
-frame-size counts against the CLI's `--json` output when `CLI_JSON` is set.
+`npm test` (after `npx playwright install chromium`) queues two samples in
+headless Chromium, previews and downloads a report, reopens it and compares GOP,
+scene and frame-size counts against the CLI's `--json` output when `CLI_JSON` is
+set.
 
 Notes for maintenance: it uses the single-threaded `@ffmpeg/core` build (32 MB,
 loaded once), so no `SharedArrayBuffer` or COOP/COEP headers are needed and it

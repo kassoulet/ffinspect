@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ffinspect · video report in your browser</title>
-<meta name="description" content="Generate an ffinspect report — codecs, GOP, motion, frame sizes, audio, scene cuts — from a video you drop, entirely in your browser with ffmpeg.wasm. Nothing is uploaded.">
+<meta name="description" content="Generate an ffinspect report — codecs, GOP, motion, frame sizes, audio, scene cuts — from videos you drop, entirely in your browser with ffmpeg.wasm. Nothing is uploaded.">
 <style>
 :root{
   --bg:#0e1015;--panel:#161920;--panel2:#1d212a;--border:#2a2f3b;--fg:#e7e9ef;--muted:#949cad;
@@ -48,7 +48,7 @@ button,.btn{appearance:none;border:1px solid var(--border);background:var(--pane
   padding:9px 15px;font:inherit;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:7px}
 button:hover,.btn:hover{border-color:var(--accent)}
 button.primary,.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
-button.primary:disabled{opacity:.45;cursor:not-allowed;background:var(--panel2);border-color:var(--border);color:var(--muted)}
+button:disabled,.btn:disabled,.btn.disabled{opacity:.45;cursor:not-allowed;background:var(--panel2);border-color:var(--border);color:var(--muted)}
 .actions{display:flex;align-items:center;gap:14px;margin:18px 0 0;flex-wrap:wrap}
 .actions .hint{color:var(--muted);font-size:13px}
 details.opts{margin:14px 0 0;border:1px solid var(--border);border-radius:12px;background:var(--panel);padding:0 14px}
@@ -58,6 +58,27 @@ label.field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(
 label.field input,label.field select{background:var(--panel2);border:1px solid var(--border);color:var(--fg);
   border-radius:8px;padding:7px 9px;font:inherit;font-size:13.5px}
 label.check{display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--fg);align-self:end;padding-bottom:8px}
+
+/* queue */
+.queue{list-style:none;margin:16px 0 0;padding:0;display:flex;flex-direction:column;gap:8px}
+.queue[hidden]{display:none}
+.item{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--panel);
+  border:1px solid var(--border);border-radius:12px;padding:10px 14px}
+.item[data-state="running"]{border-color:color-mix(in srgb,var(--accent) 55%,var(--border));background:var(--accent-soft)}
+.item[data-state="done"]{border-color:color-mix(in srgb,var(--ok) 35%,var(--border))}
+.item[data-state="failed"]{border-color:color-mix(in srgb,var(--bad) 45%,var(--border))}
+.item .meta{flex:1 1 260px;min-width:0}
+.item .fname{display:block;font-weight:600;overflow-wrap:anywhere}
+.item .sub{color:var(--muted);font-size:12.5px}
+.item .state{font-size:12px;font-weight:650;letter-spacing:.03em;text-transform:uppercase;color:var(--muted);
+  border:1px solid var(--border);border-radius:999px;padding:2px 9px;white-space:nowrap}
+.item[data-state="running"] .state{color:var(--accent);border-color:var(--accent)}
+.item[data-state="done"] .state{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 45%,var(--border))}
+.item[data-state="failed"] .state{color:var(--bad);border-color:color-mix(in srgb,var(--bad) 45%,var(--border))}
+.item .rowactions{display:flex;gap:7px;flex-wrap:wrap}
+.item .rowactions button,.item .rowactions .btn{padding:5px 11px;font-size:12.5px;border-radius:8px}
+.item-error{flex-basis:100%;margin:0;color:var(--bad);font-size:12.5px;overflow-wrap:anywhere}
+
 .progress-wrap{margin-top:18px}
 .bar{height:8px;border-radius:999px;background:var(--panel2);overflow:hidden;border:1px solid var(--border)}
 .bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
@@ -66,10 +87,6 @@ label.check{display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(-
   background:color-mix(in srgb,var(--bad) 9%,var(--panel));border-radius:12px;padding:12px 16px}
 #error b{color:var(--bad)} #error-text{margin:4px 0 10px;overflow-wrap:anywhere}
 #error-log{white-space:pre-wrap;color:var(--muted);font-size:12px;max-height:160px;overflow:auto;margin:0}
-#result{margin-top:18px;border:1px solid color-mix(in srgb,var(--ok) 35%,var(--border));background:var(--panel);border-radius:14px;padding:16px 18px}
-#result h2{margin:0 0 4px;font-size:16px}
-#summary{color:var(--muted);font-size:13.5px;margin:0 0 14px}
-#result .actions{margin:0}
 section.info{margin-top:38px;border-top:1px solid var(--border);padding-top:24px}
 section.info h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 14px}
 .cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px}
@@ -82,6 +99,17 @@ details.cmds pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--pa
   border-radius:10px;padding:12px;font-size:11.5px;line-height:1.5;max-height:240px;overflow:auto}
 footer{max-width:980px;margin:0 auto;padding:0 18px 40px;color:var(--muted);font-size:12.5px}
 footer code{background:var(--panel2);padding:1px 5px;border-radius:5px}
+
+/* preview */
+dialog#preview{padding:0;border:1px solid var(--border);border-radius:14px;background:var(--panel);color:var(--fg);
+  width:min(1240px,96vw);height:min(900px,90vh);max-width:96vw;max-height:92vh;overflow:hidden}
+dialog#preview::backdrop{background:rgba(0,0,0,.6)}
+.pv-head{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:10px 14px;border-bottom:1px solid var(--border)}
+.pv-head strong{font-size:14px;overflow-wrap:anywhere}
+.pv-actions{display:flex;gap:8px;align-items:center;white-space:nowrap}
+.pv-actions button,.pv-actions .btn{padding:6px 12px;font-size:13px}
+#pv-frame{display:block;width:100%;height:calc(100% - 53px);border:0;background:var(--bg)}
+@media (max-width:560px){.pv-head{align-items:flex-start;flex-direction:column}.pv-actions{width:100%}}
 @media (prefers-reduced-motion:reduce){*{transition:none!important}}
 </style>
 </head>
@@ -94,16 +122,17 @@ footer code{background:var(--panel2);padding:1px 5px;border-radius:5px}
 </header>
 
 <main>
-  <h1>Drop a video, get an inspection report.</h1>
-  <p class="lede">The report shows stream specs, GOP structure, a motion timeline, per-frame
+  <h1>Drop videos, get inspection reports.</h1>
+  <p class="lede">Each report shows stream specs, GOP structure, a motion timeline, per-frame
   compressed sizes, the audio waveform and the scene cuts — the same single-file HTML report
-  the <code>ffinspect</code> CLI writes.</p>
+  the <code>ffinspect</code> CLI writes. Drop several files to queue them; they are analysed one
+  at a time in this tab.</p>
 
   <div class="privacy">
     <span class="k" aria-hidden="true">🔒</span>
     <div>
       <b>No upload, no server, no logs.</b>
-      <p>ffmpeg is compiled to WebAssembly and runs inside this tab. Your file is read locally,
+      <p>ffmpeg is compiled to WebAssembly and runs inside this tab. Your files are read locally,
       never sent anywhere, and this page has no analytics, no backend and no logging. The only
       network requests are for the page's own static files (including the ~32 MB ffmpeg core,
       loaded once).</p>
@@ -111,9 +140,9 @@ footer code{background:var(--panel2);padding:1px 5px;border-radius:5px}
   </div>
 
   <label class="drop" id="drop" for="file-input">
-    <input type="file" id="file-input" accept="video/*,audio/*,.mp4,.m4v,.mov,.mkv,.webm,.ogv,.flv,.ts,.mts,.avi,.3gp,.wmv">
-    <div class="big">Drop a video here</div>
-    <div class="sub">or <u>browse</u> — MP4, MOV, MKV, WebM, OGV, FLV, TS, AVI…</div>
+    <input type="file" id="file-input" multiple accept="video/*,audio/*,.mp4,.m4v,.mov,.mkv,.webm,.ogv,.flv,.ts,.mts,.avi,.3gp,.wmv">
+    <div class="big">Drop videos here</div>
+    <div class="sub">or <u>browse</u> — MP4, MOV, MKV, WebM, OGV, FLV, TS, AVI… (one or several)</div>
     <div class="name empty" id="filename">No file selected</div>
     <div class="chips">
       <span class="chip ok">runs in this tab</span>
@@ -124,7 +153,7 @@ footer code{background:var(--panel2);padding:1px 5px;border-radius:5px}
   </label>
 
   <details class="opts">
-    <summary>Options</summary>
+    <summary>Options (applied to every queued file)</summary>
     <div class="opts-grid">
       <label class="field">Motion metric
         <select id="opt-mode">
@@ -147,9 +176,12 @@ footer code{background:var(--panel2);padding:1px 5px;border-radius:5px}
   </details>
 
   <div class="actions">
-    <button class="primary" id="run" disabled>Generate report</button>
-    <span class="hint">The first run downloads and starts the ffmpeg core; later runs reuse it.</span>
+    <button class="primary" id="run" disabled>Generate reports</button>
+    <button id="clear" disabled>Clear finished</button>
+    <span class="hint" id="hint">No file selected</span>
   </div>
+
+  <ul class="queue" id="queue" hidden></ul>
 
   <div class="progress-wrap" id="progress-wrap" hidden>
     <div class="bar" role="progressbar" aria-label="Analysis progress"><i id="barfill"></i></div>
@@ -162,15 +194,16 @@ footer code{background:var(--panel2);padding:1px 5px;border-radius:5px}
     <details><summary>Last ffmpeg messages</summary><pre id="error-log"></pre></details>
   </div>
 
-  <div id="result" hidden>
-    <h2>Report ready</h2>
-    <p id="summary"></p>
-    <div class="actions">
-      <a class="btn primary" id="open" href="#">Open report</a>
-      <a class="btn" id="download" href="#" download>Download HTML</a>
-      <button id="again">Analyse another file</button>
+  <dialog id="preview" aria-labelledby="pv-name">
+    <div class="pv-head">
+      <strong id="pv-name"></strong>
+      <div class="pv-actions">
+        <a class="btn primary" id="pv-download" href="#" download>Download HTML</a>
+        <button id="pv-close" type="button">Close</button>
+      </div>
     </div>
-  </div>
+    <iframe id="pv-frame" sandbox="allow-scripts" title="Report preview"></iframe>
+  </dialog>
 
   <details class="cmds">
     <summary>Show the ffmpeg commands that ran (locally, in your browser)</summary>
@@ -188,15 +221,16 @@ footer code{background:var(--panel2);padding:1px 5px;border-radius:5px}
         CLI's own template with the data embedded.</p>
       </div>
       <div>
-        <h3>Your file stays here</h3>
-        <p>There is no server side to this page: it is static files. The video is mounted
+        <h3>Your files stay here</h3>
+        <p>There is no server side to this page: it is static files. Each video is mounted
         read-only into the WebAssembly filesystem, decoded in a Web Worker, and the report is
-        assembled in memory. Closing the tab discards everything.</p>
+        assembled in memory. Nothing is written to disk until you download a report, and closing
+        the tab discards everything.</p>
       </div>
       <div>
         <h3>Limits</h3>
         <ul>
-          <li>ffmpeg.wasm here runs single-threaded, so expect minutes rather than seconds for long, high-resolution files.</li>
+          <li>ffmpeg.wasm here runs single-threaded, and files are processed one at a time, so expect minutes rather than seconds for long, high-resolution files.</li>
           <li>A tab can hold roughly 1–2 GB of wasm memory; very large files may fail.</li>
           <li>Long files are best analysed in a window (start + duration).</li>
           <li>No URLs, live streams or network inputs — only local files.</li>

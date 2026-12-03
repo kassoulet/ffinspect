@@ -391,17 +391,31 @@ function reportHtml(template, report) {
 /* ---------- UI ---------- */
 
 const ui = {
-  file: null,
+  items: [],
+  nextId: 1,
   template: null,
   busy: false,
-  urls: [],
 };
+
+const el = (tag, props = {}, ...kids) => {
+  const node = document.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (k === "class") node.className = v;
+    else if (k === "text") node.textContent = v;
+    else if (k.startsWith("on")) node.addEventListener(k.slice(2), v);
+    else if (v != null) node.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) if (kid != null) node.append(kid);
+  return node;
+};
+
+const plural = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function status(msg) {
   $("#status").textContent = msg;
 }
 
-function setProgress(fraction, label) {
+function setProgress(fraction) {
   const bar = $("#barfill");
   if (fraction == null) {
     bar.style.width = "100%";
@@ -410,114 +424,272 @@ function setProgress(fraction, label) {
     bar.style.opacity = "1";
     bar.style.width = `${Math.round(Math.min(1, Math.max(0, fraction)) * 100)}%`;
   }
-  if (label) $("#status").textContent = label;
 }
 
 function showError(err) {
   $("#error").hidden = false;
   $("#error-text").textContent = String(err.message || err);
   $("#error-log").textContent = tail(engine.lines, 14);
+  $("#progress-wrap").hidden = false;
   setProgress(null);
   status("stopped");
 }
 
-function revokeUrls() {
-  for (const u of ui.urls) URL.revokeObjectURL(u);
-  ui.urls = [];
+const reportFileName = (name) => `${name.replace(/\.[^.]+$/, "") || "report"}.ffinspect.html`;
+
+function summaryLine(report, size, seconds) {
+  const frames = report.gop.i_frames + report.gop.p_frames + report.gop.b_frames;
+  return [
+    fmtSecs(report.file.duration_s),
+    `${frames.toLocaleString()} frames`,
+    plural(Math.max(0, report.scenes.length - 1), "cut"),
+    `${fmtBytes(size)} report`,
+    `${seconds.toFixed(1)} s`,
+  ].join(" · ");
 }
 
-function pickFile(file) {
-  if (!file) return;
-  ui.file = file;
-  $("#filename").textContent = `${file.name} · ${fmtBytes(file.size)}`;
-  $("#drop").classList.add("has-file");
-  $("#run").disabled = false;
-  $("#result").hidden = true;
-  $("#error").hidden = true;
-  setProgress(null);
-  status("ready");
+/* ---------- queue ---------- */
+
+function addFiles(fileList) {
+  let added = 0;
+  for (const file of Array.from(fileList || [])) {
+    if (!(file instanceof File)) continue;
+    const duplicate = ui.items.some(
+      (it) =>
+        it.file.name === file.name &&
+        it.file.size === file.size &&
+        it.file.lastModified === file.lastModified,
+    );
+    if (duplicate) continue;
+    ui.items.push({
+      id: ui.nextId++,
+      file,
+      state: "queued",
+      report: null,
+      html: null,
+      url: null,
+      size: 0,
+      info: "",
+      error: "",
+    });
+    added++;
+  }
+  if (added) {
+    $("#error").hidden = true;
+    status(`${plural(added, "file")} added to the queue`);
+  }
+  render();
 }
 
-async function run() {
-  if (!ui.file || ui.busy) return;
-  ui.busy = true;
-  revokeUrls();
-  $("#run").disabled = true;
-  $("#result").hidden = true;
-  $("#error").hidden = true;
-  $("#progress-wrap").hidden = false;
-  setProgress(0);
-  engine.commands = [];
-  const t0 = performance.now();
+function itemRow(item) {
+  const ready = item.state === "done";
+  const label =
+    item.state === "running"
+      ? "analysing…"
+      : ready
+        ? "ready"
+        : item.state === "failed"
+          ? "failed"
+          : "queued";
 
+  const actions = el("div", { class: "rowactions" });
+  if (ready) {
+    actions.append(
+      el("button", { type: "button", "data-act": "preview", onclick: () => openPreview(item) }, "Preview"),
+      el(
+        "a",
+        { class: "btn", "data-act": "download", href: item.url, download: reportFileName(item.file.name) },
+        "Download",
+      ),
+      el("a", { class: "btn", "data-act": "open", href: item.url, target: "_blank", rel: "noopener" }, "Open"),
+    );
+  }
+  if (item.state === "failed") {
+    actions.append(
+      el(
+        "button",
+        {
+          type: "button",
+          "data-act": "retry",
+          onclick: () => {
+            item.state = "queued";
+            item.error = "";
+            item.info = "";
+            render();
+          },
+        },
+        "Retry",
+      ),
+    );
+  }
+  if (item.state !== "running") {
+    actions.append(
+      el(
+        "button",
+        {
+          type: "button",
+          "data-act": "remove",
+          onclick: () => {
+            if (item.url) URL.revokeObjectURL(item.url);
+            ui.items = ui.items.filter((it) => it !== item);
+            render();
+          },
+        },
+        "Remove",
+      ),
+    );
+  }
+
+  return el(
+    "li",
+    { class: "item", "data-id": String(item.id), "data-state": item.state },
+    el(
+      "div",
+      { class: "meta" },
+      el("span", { class: "fname", text: item.file.name }),
+      el("span", { class: "sub", text: item.info || `${fmtBytes(item.file.size)} · ${item.file.type || "media file"}` }),
+    ),
+    el("span", { class: "state", text: label }),
+    actions,
+    item.error ? el("p", { class: "item-error", text: item.error }) : null,
+  );
+}
+
+function render() {
+  const queue = $("#queue");
+  queue.hidden = ui.items.length === 0;
+  queue.replaceChildren(...ui.items.map(itemRow));
+
+  const queued = ui.items.filter((it) => it.state === "queued").length;
+  const finished = ui.items.filter((it) => it.state === "done" || it.state === "failed").length;
+  const total = ui.items.reduce((sum, it) => sum + it.file.size, 0);
+
+  $("#run").disabled = ui.busy || queued === 0;
+  $("#run").textContent = queued ? `Generate ${plural(queued, "report")}` : "Generate reports";
+  $("#clear").disabled = ui.busy || finished === 0;
+  $("#hint").textContent = ui.items.length
+    ? `${plural(ui.items.length, "file")} · ${fmtBytes(total)}`
+    : "No file selected";
+  $("#filename").textContent = ui.items.length
+    ? `${plural(ui.items.length, "file")} queued · ${fmtBytes(total)}`
+    : "No file selected";
+  $("#drop").classList.toggle("has-file", ui.items.length > 0);
+  $("#commands").textContent = engine.commands
+    .map((c) => c.map((a) => (/[\s'"]/.test(a) ? `'${a.replace(/'/g, `'\\''`)}'` : a)).join(" "))
+    .join("\n");
+}
+
+/* ---------- preview ---------- */
+
+function openPreview(item) {
+  if (!item.html || !item.url) return;
+  $("#pv-name").textContent = item.file.name;
+  const dl = $("#pv-download");
+  dl.href = item.url;
+  dl.setAttribute("download", reportFileName(item.file.name));
+  $("#pv-frame").srcdoc = item.html;
+  const dialog = $("#preview");
+  if (!dialog.open) dialog.showModal();
+}
+
+function closePreview() {
+  const dialog = $("#preview");
+  if (dialog.open) dialog.close();
+}
+
+/* ---------- run ---------- */
+
+function readOptions() {
   const startRaw = $("#opt-start").value.trim();
   const durRaw = $("#opt-duration").value.trim();
   const start = startRaw ? parseTime(startRaw) : null;
   const duration = durRaw ? parseTime(durRaw) : null;
-  if (startRaw && start == null) return fail("start must be seconds or HH:MM:SS");
-  if (durRaw && (duration == null || duration <= 0)) return fail("duration must be seconds or HH:MM:SS");
-  const opts = {
+  if (startRaw && start == null) return { error: "start must be seconds or HH:MM:SS" };
+  if (durRaw && (duration == null || duration <= 0))
+    return { error: "duration must be seconds or HH:MM:SS" };
+  return {
     mode: $("#opt-mode").value,
     threshold: Number($("#opt-threshold").value) || 0.35,
     thumbs: $("#opt-thumbs").checked,
     start,
     duration,
   };
+}
 
-  function fail(msg) {
-    ui.busy = false;
-    $("#run").disabled = false;
-    showError(new Error(msg));
+async function finishItem(item, report) {
+  if (!ui.template) {
+    const res = await fetch("./report-template.html");
+    if (!res.ok) throw new Error(`could not load the report template (HTTP ${res.status})`);
+    ui.template = await res.text();
   }
+  const html = reportHtml(ui.template, report);
+  const blob = new Blob([html], { type: "text/html" });
+  item.report = report;
+  item.html = html;
+  item.size = blob.size;
+  item.url = URL.createObjectURL(blob);
+  item.state = "done";
+  (window.ffinspectReports ||= []).push({ name: item.file.name, report });
+  window.ffinspectLastReport = report;
+}
 
-  try {
-    const report = await analyzeFile(ui.file, opts, { status, progress: setProgress });
-    window.ffinspectLastReport = report;
-    if (!ui.template) {
-      const res = await fetch("./report-template.html");
-      if (!res.ok) throw new Error(`could not load the report template (HTTP ${res.status})`);
-      ui.template = await res.text();
-    }
-    const html = reportHtml(ui.template, report);
-    const blob = new Blob([html], { type: "text/html" });
-    const url = URL.createObjectURL(blob);
-    ui.urls.push(url);
-    const stem = ui.file.name.replace(/\.[^.]+$/, "") || "report";
-    const a = $("#download");
-    a.href = url;
-    a.download = `${stem}.ffinspect.html`;
-    $("#open").href = url;
-    $("#open").target = "_blank";
-    $("#open").rel = "noopener";
-
-    const frames = report.gop.i_frames + report.gop.p_frames + report.gop.b_frames;
-    $("#summary").textContent = [
-      fmtSecs(report.file.duration_s),
-      `${frames.toLocaleString()} frames`,
-      `${Math.max(0, report.scenes.length - 1)} cut${report.scenes.length === 2 ? "" : "s"}`,
-      `${fmtBytes(blob.size)} report`,
-      `${((performance.now() - t0) / 1000).toFixed(1)} s`,
-    ].join(" · ");
-    $("#result").hidden = false;
-    $("#progress-wrap").hidden = true;
-    status("report ready");
-  } catch (e) {
-    ui.busy = false;
-    $("#run").disabled = false;
-    showError(e);
+async function runQueue() {
+  if (ui.busy) return;
+  $("#error").hidden = true;
+  const opts = readOptions();
+  if (opts.error) {
+    showError(new Error(opts.error));
     return;
+  }
+  const todo = ui.items.filter((it) => it.state === "queued");
+  if (!todo.length) return;
+
+  ui.busy = true;
+  $("#progress-wrap").hidden = false;
+  setProgress(0);
+  engine.commands = [];
+  let done = 0;
+  let failed = 0;
+
+  for (let n = 0; n < todo.length; n++) {
+    const item = todo[n];
+    item.state = "running";
+    item.info = "";
+    item.error = "";
+    render();
+    const started = performance.now();
+    const hooks = {
+      status: (msg) => status(`file ${n + 1} of ${todo.length} · ${msg}`),
+      progress: (f) => setProgress((n + f) / todo.length),
+    };
+    try {
+      const report = await analyzeFile(item.file, opts, hooks);
+      await finishItem(item, report);
+      item.info = summaryLine(report, item.size, (performance.now() - started) / 1000);
+      done++;
+    } catch (e) {
+      failed++;
+      item.state = "failed";
+      item.error = String(e.message || e);
+      item.info = fmtBytes(item.file.size);
+    }
+    render();
   }
 
   ui.busy = false;
-  $("#run").disabled = false;
-  $("#commands").textContent = engine.commands
-    .map((c) => c.map((a) => (/[\s'"]/.test(a) ? `'${a.replace(/'/g, `'\\''`)}'` : a)).join(" "))
-    .join("\n");
+  setProgress(1);
+  status(`${plural(done, "report")} ready${failed ? `, ${failed} failed` : ""}`);
+  render();
 }
+
+/* ---------- wiring ---------- */
 
 function wire() {
   const input = $("#file-input");
-  input.addEventListener("change", () => pickFile(input.files[0]));
+  input.addEventListener("change", () => {
+    addFiles(input.files);
+    input.value = "";
+  });
 
   const drop = $("#drop");
   for (const ev of ["dragenter", "dragover"]) {
@@ -532,23 +704,28 @@ function wire() {
       drop.classList.remove("over");
     });
   }
-  drop.addEventListener("drop", (e) => pickFile(e.dataTransfer?.files?.[0]));
-  // Never navigate away when a file misses the zone.
+  drop.addEventListener("drop", (e) => addFiles(e.dataTransfer?.files));
+  // Never navigate away when files miss the zone.
   for (const ev of ["dragover", "drop"]) {
     window.addEventListener(ev, (e) => e.preventDefault());
   }
 
-  $("#run").addEventListener("click", run);
-  $("#again").addEventListener("click", () => {
-    $("#result").hidden = true;
-    input.value = "";
-    ui.file = null;
-    $("#filename").textContent = "No file selected";
-    $("#drop").classList.remove("has-file");
-    $("#run").disabled = true;
-    status("");
-    $("#progress-wrap").hidden = true;
+  $("#run").addEventListener("click", runQueue);
+  $("#clear").addEventListener("click", () => {
+    for (const it of ui.items) {
+      if ((it.state === "done" || it.state === "failed") && it.url) URL.revokeObjectURL(it.url);
+    }
+    ui.items = ui.items.filter((it) => it.state !== "done" && it.state !== "failed");
+    status(ui.items.length ? "queue trimmed" : "");
+    render();
+  });
+
+  $("#pv-close").addEventListener("click", closePreview);
+  $("#preview").addEventListener("close", () => {
+    // Release the iframe document; the HTML stays in the queue item.
+    $("#pv-frame").removeAttribute("srcdoc");
   });
 }
 
 wire();
+render();

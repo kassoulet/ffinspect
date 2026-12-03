@@ -1,6 +1,6 @@
-// End-to-end check of the browser build in headless Chromium:
-// drop a sample, generate the report, download it, reopen it, and compare the
-// reduced telemetry with the CLI's JSON for the same file.
+// End-to-end check of the browser build in headless Chromium: queue two
+// samples, generate both reports, preview one in the dialog, download it,
+// reopen it, and compare the reduced telemetry with the CLI's JSON.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
@@ -11,9 +11,15 @@ import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
 
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
-const sample = process.env.SAMPLE
-  ? fileURLToPath(new URL(process.env.SAMPLE, import.meta.url))
-  : fileURLToPath(new URL("../../samples/imageio-test-images/realshort.mp4", import.meta.url));
+const sample = fileURLToPath(
+  new URL(
+    process.env.SAMPLE || "../../samples/imageio-test-images/realshort.mp4",
+    import.meta.url,
+  ),
+);
+const sample2 = fileURLToPath(
+  new URL(process.env.SAMPLE2 || "../../samples/imageio-test-images/test.webm", import.meta.url),
+);
 const cliJson = process.env.CLI_JSON || "";
 
 const types = {
@@ -24,7 +30,7 @@ const types = {
 
 const server = createServer((req, res) => {
   const path = normalize(decodeURIComponent(new URL(req.url, "http://x").pathname)).replace(/^(\.\.[/\\])+/, "");
-  let file = join(dist, path === "/" ? "index.html" : path);
+  const file = join(dist, path === "/" ? "index.html" : path);
   if (!existsSync(file)) {
     res.writeHead(404).end("not found");
     return;
@@ -43,15 +49,25 @@ page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
 page.on("requestfailed", (r) => errors.push(`request failed: ${r.url()}`));
 
 await page.goto(base, { waitUntil: "load" });
-await page.setInputFiles("#file-input", sample);
+await page.setInputFiles("#file-input", [sample, sample2]);
+assert.equal(await page.locator(".item").count(), 2, "both files queued");
 assert.equal(await page.isEnabled("#run"), true);
+
 await page.click(".opts > summary");
 await page.check("#opt-thumbs");
 await page.click("#run");
-await page.waitForSelector("#result:not([hidden])", { timeout: 300000 });
+await page.waitForFunction(
+  () => document.querySelectorAll('.item[data-state="done"]').length === 2,
+  null,
+  { timeout: 300000 },
+);
 
-const report = await page.evaluate(() => window.ffinspectLastReport);
-assert.ok(report, "report exposed for verification");
+const reports = await page.evaluate(() => window.ffinspectReports);
+assert.equal(reports.length, 2, "one report per queued file");
+assert.equal(reports[0].name, basename(sample));
+assert.equal(reports[1].name, basename(sample2));
+
+const report = reports[0].report;
 assert.equal(report.tool.name, "ffinspect");
 assert.equal(report.file.name, basename(sample));
 assert.ok(report.streams.length >= 1, "streams present");
@@ -64,10 +80,29 @@ assert.ok(
   report.scenes.some((s) => s.thumb_data_uri?.startsWith("data:image/jpeg;base64,")),
   "scene thumbnail embedded",
 );
+assert.equal(await page.locator(".item").nth(0).locator(".state").textContent(), "ready");
+assert.equal(await page.locator(".item").nth(1).locator(".state").textContent(), "ready");
 
-// The report must be a single self-contained HTML file, and must render.
+// In-page preview: the report template renders inside the sandboxed iframe.
+await page.locator(".item").nth(0).locator('[data-act="preview"]').click();
+await page.waitForSelector("#preview[open]");
+const frame = page.frameLocator("#pv-frame");
+assert.ok(await frame.locator("#gop .bar").count(), "preview drew the GOP bar");
+assert.equal(await frame.locator("#streams .card").count(), report.streams.length);
+assert.equal(await frame.locator("#stable tbody tr").count(), Math.max(1, report.scenes.length));
+await page.click("#pv-close");
+assert.equal(await page.locator("#preview[open]").count(), 0, "preview closed");
+
+// The downloaded report must be a single self-contained HTML file.
 const dir = await mkdtemp(join(tmpdir(), "ffinspect-web-"));
-const [download] = await Promise.all([page.waitForEvent("download"), page.click("#download")]);
+const [download] = await Promise.all([
+  page.waitForEvent("download"),
+  page.locator(".item").nth(0).locator('[data-act="download"]').click(),
+]);
+assert.equal(
+  download.suggestedFilename(),
+  `${basename(sample).replace(/\.[^.]+$/, "")}.ffinspect.html`,
+);
 const saved = join(dir, "saved.html");
 await download.saveAs(saved);
 const html = await readFile(saved, "utf8");
@@ -100,9 +135,10 @@ if (cliJson) {
 
 assert.deepEqual(errors, []);
 console.log(
-  `ok: ${report.streams.length} streams, ${report.gop.i_frames}/${report.gop.p_frames}/${report.gop.b_frames} I/P/B, ` +
+  `ok: queued 2, previewed, downloaded; ${report.streams.length} streams, ` +
+    `${report.gop.i_frames}/${report.gop.p_frames}/${report.gop.b_frames} I/P/B, ` +
     `${report.scenes.length} scenes, ${report.frame_sizes.length} size buckets, ` +
-    `${report.audio ? report.audio.max.length : 0} audio buckets, ffmpeg ${report.tool.ffmpeg_version}`,
+    `${report.audio ? report.audio.max.length : 0} audio buckets, ${report.tool.ffmpeg_version}`,
 );
 
 await browser.close();
