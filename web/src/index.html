@@ -1,0 +1,216 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ffinspect · video report in your browser</title>
+<meta name="description" content="Generate an ffinspect report — codecs, GOP, motion, frame sizes, audio, scene cuts — from a video you drop, entirely in your browser with ffmpeg.wasm. Nothing is uploaded.">
+<style>
+:root{
+  --bg:#0e1015;--panel:#161920;--panel2:#1d212a;--border:#2a2f3b;--fg:#e7e9ef;--muted:#949cad;
+  --accent:#5b9dff;--accent-soft:rgba(91,157,255,.16);--ok:#3fcf97;--warn:#f2b84b;--bad:#ff6b81;
+  --grid:rgba(148,156,173,.14);color-scheme:dark;
+}
+@media (prefers-color-scheme: light){:root{
+  --bg:#f5f6f8;--panel:#ffffff;--panel2:#eef0f4;--border:#dcdfe6;--fg:#1a1e26;--muted:#5c6575;
+  --accent:#1d6ce0;--accent-soft:rgba(29,108,224,.12);--ok:#119a66;--warn:#b9800d;--bad:#d6334d;
+  --grid:rgba(60,70,90,.12);color-scheme:light;
+}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:15px/1.55 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
+code,.mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px}
+a{color:var(--accent)}
+header{border-bottom:1px solid var(--border);background:var(--panel)}
+.hwrap{max-width:980px;margin:0 auto;padding:12px 18px;display:flex;align-items:baseline;gap:12px}
+.logo{font-weight:700;color:var(--accent);letter-spacing:.02em}
+header p{margin:0;color:var(--muted);font-size:13px}
+main{max-width:980px;margin:0 auto;padding:28px 18px 56px}
+h1{font-size:clamp(24px,4vw,34px);line-height:1.2;margin:0 0 10px;letter-spacing:-.01em}
+.lede{color:var(--muted);max-width:70ch;margin:0 0 18px}
+.privacy{display:flex;gap:12px;align-items:flex-start;border:1px solid color-mix(in srgb,var(--ok) 45%,var(--border));
+  background:color-mix(in srgb,var(--ok) 10%,var(--panel));border-radius:12px;padding:12px 16px;margin:0 0 22px;max-width:76ch}
+.privacy .k{font-size:20px;line-height:1.2}
+.privacy b{color:var(--ok)}
+.privacy p{margin:2px 0 0;color:var(--muted);font-size:13.5px}
+.drop{display:block;position:relative;border:1.5px dashed var(--border);background:var(--panel);border-radius:16px;
+  padding:34px 22px;text-align:center;transition:border-color .15s,background .15s;cursor:pointer}
+.drop:hover,.drop.over{border-color:var(--accent);background:var(--accent-soft)}
+.drop.has-file{border-style:solid;background:var(--panel)}
+.drop .big{font-size:17px;font-weight:600;margin-bottom:4px}
+.drop .sub{color:var(--muted);font-size:13.5px}
+.drop .name{margin-top:12px;font-weight:600;overflow-wrap:anywhere}
+.drop .name.empty{color:var(--muted);font-weight:400}
+.drop .chips{display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin-top:14px}
+.chip{border:1px solid var(--border);background:var(--panel2);border-radius:999px;padding:2px 10px;font-size:12px;color:var(--muted)}
+.chip.ok{color:var(--ok);border-color:color-mix(in srgb,var(--ok) 40%,var(--border))}
+input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+button,.btn{appearance:none;border:1px solid var(--border);background:var(--panel2);color:var(--fg);border-radius:10px;
+  padding:9px 15px;font:inherit;font-weight:600;cursor:pointer;text-decoration:none;display:inline-flex;align-items:center;gap:7px}
+button:hover,.btn:hover{border-color:var(--accent)}
+button.primary,.btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+button.primary:disabled{opacity:.45;cursor:not-allowed;background:var(--panel2);border-color:var(--border);color:var(--muted)}
+.actions{display:flex;align-items:center;gap:14px;margin:18px 0 0;flex-wrap:wrap}
+.actions .hint{color:var(--muted);font-size:13px}
+details.opts{margin:14px 0 0;border:1px solid var(--border);border-radius:12px;background:var(--panel);padding:0 14px}
+details.opts>summary{cursor:pointer;padding:11px 0;font-weight:600;font-size:13.5px;color:var(--muted)}
+.opts-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px 16px;padding:4px 0 16px}
+label.field{display:flex;flex-direction:column;gap:4px;font-size:13px;color:var(--muted)}
+label.field input,label.field select{background:var(--panel2);border:1px solid var(--border);color:var(--fg);
+  border-radius:8px;padding:7px 9px;font:inherit;font-size:13.5px}
+label.check{display:flex;align-items:center;gap:8px;font-size:13.5px;color:var(--fg);align-self:end;padding-bottom:8px}
+.progress-wrap{margin-top:18px}
+.bar{height:8px;border-radius:999px;background:var(--panel2);overflow:hidden;border:1px solid var(--border)}
+.bar i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
+#status{margin-top:8px;color:var(--muted);font-size:13.5px;min-height:20px}
+#error{margin-top:18px;border:1px solid color-mix(in srgb,var(--bad) 45%,var(--border));
+  background:color-mix(in srgb,var(--bad) 9%,var(--panel));border-radius:12px;padding:12px 16px}
+#error b{color:var(--bad)} #error-text{margin:4px 0 10px;overflow-wrap:anywhere}
+#error-log{white-space:pre-wrap;color:var(--muted);font-size:12px;max-height:160px;overflow:auto;margin:0}
+#result{margin-top:18px;border:1px solid color-mix(in srgb,var(--ok) 35%,var(--border));background:var(--panel);border-radius:14px;padding:16px 18px}
+#result h2{margin:0 0 4px;font-size:16px}
+#summary{color:var(--muted);font-size:13.5px;margin:0 0 14px}
+#result .actions{margin:0}
+section.info{margin-top:38px;border-top:1px solid var(--border);padding-top:24px}
+section.info h2{font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin:0 0 14px}
+.cols{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:18px}
+.cols h3{font-size:14px;margin:0 0 6px}
+.cols p,.cols ul{margin:0;color:var(--muted);font-size:13.5px}
+.cols ul{padding-left:18px} .cols li{margin:3px 0}
+details.cmds{margin-top:18px;color:var(--muted);font-size:13px}
+details.cmds summary{cursor:pointer}
+details.cmds pre{white-space:pre-wrap;overflow-wrap:anywhere;background:var(--panel);border:1px solid var(--border);
+  border-radius:10px;padding:12px;font-size:11.5px;line-height:1.5;max-height:240px;overflow:auto}
+footer{max-width:980px;margin:0 auto;padding:0 18px 40px;color:var(--muted);font-size:12.5px}
+footer code{background:var(--panel2);padding:1px 5px;border-radius:5px}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<header>
+  <div class="hwrap">
+    <span class="logo">ffinspect</span>
+    <p>codecs · GOP · motion · frame sizes · audio · scene cuts</p>
+  </div>
+</header>
+
+<main>
+  <h1>Drop a video, get an inspection report.</h1>
+  <p class="lede">The report shows stream specs, GOP structure, a motion timeline, per-frame
+  compressed sizes, the audio waveform and the scene cuts — the same single-file HTML report
+  the <code>ffinspect</code> CLI writes.</p>
+
+  <div class="privacy">
+    <span class="k" aria-hidden="true">🔒</span>
+    <div>
+      <b>No upload, no server, no logs.</b>
+      <p>ffmpeg is compiled to WebAssembly and runs inside this tab. Your file is read locally,
+      never sent anywhere, and this page has no analytics, no backend and no logging. The only
+      network requests are for the page's own static files (including the ~32 MB ffmpeg core,
+      loaded once).</p>
+    </div>
+  </div>
+
+  <label class="drop" id="drop" for="file-input">
+    <input type="file" id="file-input" accept="video/*,audio/*,.mp4,.m4v,.mov,.mkv,.webm,.ogv,.flv,.ts,.mts,.avi,.3gp,.wmv">
+    <div class="big">Drop a video here</div>
+    <div class="sub">or <u>browse</u> — MP4, MOV, MKV, WebM, OGV, FLV, TS, AVI…</div>
+    <div class="name empty" id="filename">No file selected</div>
+    <div class="chips">
+      <span class="chip ok">runs in this tab</span>
+      <span class="chip">no upload</span>
+      <span class="chip">no server</span>
+      <span class="chip">no logs</span>
+    </div>
+  </label>
+
+  <details class="opts">
+    <summary>Options</summary>
+    <div class="opts-grid">
+      <label class="field">Motion metric
+        <select id="opt-mode">
+          <option value="fast" selected>fast — mean absolute frame difference</option>
+          <option value="blockstats">blockstats — 16×16 block means</option>
+          <option value="mestimate">mestimate — block motion vectors</option>
+        </select>
+      </label>
+      <label class="field">Start (optional) — seconds or HH:MM:SS
+        <input id="opt-start" type="text" inputmode="decimal" placeholder="0" autocomplete="off">
+      </label>
+      <label class="field">Duration (optional) — seconds or HH:MM:SS
+        <input id="opt-duration" type="text" inputmode="decimal" placeholder="whole file" autocomplete="off">
+      </label>
+      <label class="field">Scene cut threshold (0–1)
+        <input id="opt-threshold" type="number" min="0" max="1" step="0.05" value="0.35">
+      </label>
+      <label class="check"><input id="opt-thumbs" type="checkbox"> Embed scene thumbnails</label>
+    </div>
+  </details>
+
+  <div class="actions">
+    <button class="primary" id="run" disabled>Generate report</button>
+    <span class="hint">The first run downloads and starts the ffmpeg core; later runs reuse it.</span>
+  </div>
+
+  <div class="progress-wrap" id="progress-wrap" hidden>
+    <div class="bar" role="progressbar" aria-label="Analysis progress"><i id="barfill"></i></div>
+    <div id="status" role="status" aria-live="polite"></div>
+  </div>
+
+  <div id="error" hidden>
+    <b>Analysis failed.</b>
+    <div id="error-text"></div>
+    <details><summary>Last ffmpeg messages</summary><pre id="error-log"></pre></details>
+  </div>
+
+  <div id="result" hidden>
+    <h2>Report ready</h2>
+    <p id="summary"></p>
+    <div class="actions">
+      <a class="btn primary" id="open" href="#">Open report</a>
+      <a class="btn" id="download" href="#" download>Download HTML</a>
+      <button id="again">Analyse another file</button>
+    </div>
+  </div>
+
+  <details class="cmds">
+    <summary>Show the ffmpeg commands that ran (locally, in your browser)</summary>
+    <pre id="commands"></pre>
+  </details>
+
+  <section class="info" id="how">
+    <h2>How it works</h2>
+    <div class="cols">
+      <div>
+        <h3>Same analysis, different runtime</h3>
+        <p>One decode pass measures frame types, scene scores and motion; a demux-only
+        <code>ffprobe</code> pass reads packet sizes; a third pass decodes audio to an 8 kHz
+        envelope. The reduction is a direct port of the CLI's Rust code, and the report is the
+        CLI's own template with the data embedded.</p>
+      </div>
+      <div>
+        <h3>Your file stays here</h3>
+        <p>There is no server side to this page: it is static files. The video is mounted
+        read-only into the WebAssembly filesystem, decoded in a Web Worker, and the report is
+        assembled in memory. Closing the tab discards everything.</p>
+      </div>
+      <div>
+        <h3>Limits</h3>
+        <ul>
+          <li>ffmpeg.wasm here runs single-threaded, so expect minutes rather than seconds for long, high-resolution files.</li>
+          <li>A tab can hold roughly 1–2 GB of wasm memory; very large files may fail.</li>
+          <li>Long files are best analysed in a window (start + duration).</li>
+          <li>No URLs, live streams or network inputs — only local files.</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <p>Report generated by ffinspect web · the same schema and template as the
+  <code>ffinspect</code> command-line tool. Sample reports and the CLI live in the project repository.</p>
+</footer>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>

@@ -33,12 +33,22 @@ jobs:
         run: cargo build --release --locked
       - name: Render sample reports
         run: OUT=reports bash scripts/sample-reports.sh target/release/ffinspect
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Build browser version
+        run: cd web && npm ci && npm run build
       - name: Build site
         run: >-
           python3 scripts/build-site.py site
           --group "Open sample media" reports
           --group "More examples" examples
           --source-url "${{ github.server_url }}/${{ github.repository }}"
+          --tool-url "tool/"
+      - name: Add browser version to the site
+        run: cp -r web/dist site/tool
       - uses: actions/upload-pages-artifact@v3
         with:
           path: site

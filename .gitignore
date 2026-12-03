@@ -3,3 +3,6 @@
 /demo
 /reports
 /site
+web/node_modules/
+web/dist/
+.freebuff/

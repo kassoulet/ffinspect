@@ -102,3 +102,27 @@ scripts/build-site.py site --group "Open sample media" reports --group "More exa
 regenerate. Add one by running ffinspect, then passing the report through
 `build-site.py` (which strips the local path) and copying the result from
 `site/examples/` into `examples/`.
+
+## Browser version
+
+`web/` is a static page that runs the same analysis with
+[ffmpeg.wasm](https://ffmpegwasm.netlify.app/): drop a video, then open or
+download the same self-contained HTML report. Decoding happens inside the tab —
+the file is never uploaded, there is no server component and no logging.
+
+```sh
+cd web && npm install && npm run build
+cd dist && python3 -m http.server 8000     # http://localhost:8000
+```
+
+`npm test` (after `npx playwright install chromium`) drives the page in
+headless Chromium, downloads the report, reopens it and compares GOP, scene and
+frame-size counts against the CLI's `--json` output when `CLI_JSON` is set.
+
+Notes for maintenance: it uses the single-threaded `@ffmpeg/core` build (32 MB,
+loaded once), so no `SharedArrayBuffer` or COOP/COEP headers are needed and it
+can be hosted on GitHub Pages. Tab memory (roughly 1–2 GB) bounds the input, so
+long files are best analysed with a start/duration window. ffprobe comes from
+the same core and writes with `-o` because its stdout is not exposed. Calling
+`-version` on `@ffmpeg/core` 0.12.10 disables per-filter log output for the rest
+of the session, so the page labels its FFmpeg 5.1.4 build instead of asking it.
