@@ -2,7 +2,7 @@
 // module in dist/, i.e. the code the page actually ships.
 import assert from "node:assert/strict";
 import test from "node:test";
-import { FrameParser, parseFrames, parseTime, series } from "../dist/analyze.js";
+import { FrameParser, parseFrames, parseTime, round, series } from "../dist/analyze.js";
 
 const showinfo = (n, pts, time, type, key) =>
   `[Parsed_showinfo_1 @ 0x10433e0] n:${String(n).padStart(4)} pts:${String(pts).padStart(8)} ` +
@@ -72,6 +72,13 @@ test("falls back to sequence order when showinfo carries no pts", () => {
     frames.map((f) => f.md["lavfi.scene_score"]),
     [0.5, 0.25],
   );
+});
+
+test("rounds negative halves away from zero, like Rust", () => {
+  // An audio sample of -0.6875 is exactly representable and used to land on
+  // -0.687 in the browser versus -0.688 in the CLI.
+  assert.equal(round(-0.6875, 3), -0.688);
+  assert.equal(round(0.6875, 3), 0.688);
 });
 
 test("parseTime matches the CLI's accepted forms", () => {

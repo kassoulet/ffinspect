@@ -4,11 +4,12 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createReadStream, existsSync } from "node:fs";
-import { copyFile, mkdtemp, readFile, stat } from "node:fs/promises";
+import { copyFile, mkdtemp, readFile, stat, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, extname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
+import { assertParity } from "./parity.mjs";
 
 const dist = fileURLToPath(new URL("../dist/", import.meta.url));
 const sample = fileURLToPath(
@@ -21,6 +22,8 @@ const sample2 = fileURLToPath(
   new URL(process.env.SAMPLE2 || "../../samples/imageio-test-images/test.webm", import.meta.url),
 );
 const cliJson = process.env.CLI_JSON || "";
+const fixture = fileURLToPath(new URL("./fixtures/parity.mp4", import.meta.url));
+const fixtureJson = fileURLToPath(new URL("./fixtures/parity.cli.json", import.meta.url));
 
 const types = {
   ".html": "text/html; charset=utf-8",
@@ -68,6 +71,9 @@ assert.equal(reports[0].name, basename(sample));
 assert.equal(reports[1].name, basename(sample2));
 
 const report = reports[0].report;
+if (process.env.BROWSER_JSON) {
+  await writeFile(process.env.BROWSER_JSON, JSON.stringify(report, null, 2));
+}
 assert.equal(report.tool.name, "ffinspect");
 assert.equal(report.file.name, basename(sample));
 assert.ok(report.streams.length >= 1, "streams present");
@@ -146,14 +152,33 @@ assert.equal(rerun[0].name, basename(sample));
 assert.ok(rerun[0].report.scenes.length >= 1, "threshold 0 produces scenes");
 assert.equal(await page.locator("#error").isHidden(), true, "threshold 0 is accepted");
 
+// The committed fixture pins the whole reduced payload (streams, GOP, motion,
+// scenes, frame sizes, audio) to a CLI-generated report, so porting drift is
+// caught without needing the CLI or the sample submodules at test time.
+await page.goto(base, { waitUntil: "load" });
+await page.setInputFiles("#file-input", fixture);
+await page.click("#run");
+await page.waitForFunction(
+  () => document.querySelectorAll('.item[data-state="done"], .item[data-state="failed"]').length === 1,
+  null,
+  { timeout: 300000 },
+);
+assert.equal(await page.locator(".item").getAttribute("data-state"), "done", "fixture analysed");
+const fixtureReport = (await page.evaluate(() => window.ffinspectReports))[0].report;
+assertParity(fixtureReport, JSON.parse(await readFile(fixtureJson, "utf8")));
+console.log(
+  `Fixture parity: ${fixtureReport.gop.i_frames}I/${fixtureReport.gop.p_frames}P/` +
+    `${fixtureReport.gop.b_frames}B, ${fixtureReport.scenes.length} scenes, ` +
+    `${fixtureReport.frame_sizes.length} size buckets`,
+);
+
 if (cliJson) {
   const cli = JSON.parse(await readFile(cliJson, "utf8"));
-  assert.equal(report.gop.i_frames, cli.gop.i_frames, "I frames match CLI");
-  assert.equal(report.gop.p_frames, cli.gop.p_frames, "P frames match CLI");
-  assert.equal(report.gop.b_frames, cli.gop.b_frames, "B frames match CLI");
-  assert.equal(report.frame_sizes.length, cli.frame_sizes.length, "frame size buckets match CLI");
-  assert.equal(report.scenes.length, cli.scenes.length, "scene count matches CLI");
-  console.log(`CLI parity: ${cli.gop.i_frames}I/${cli.gop.p_frames}P/${cli.gop.b_frames}B, ${cli.scenes.length} scenes`);
+  assertParity(report, cli);
+  console.log(
+    `CLI parity: ${cli.gop.i_frames}I/${cli.gop.p_frames}P/${cli.gop.b_frames}B, ` +
+      `${cli.scenes.length} scenes`,
+  );
 }
 
 assert.deepEqual(errors, []);

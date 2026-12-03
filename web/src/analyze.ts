@@ -194,7 +194,9 @@ export function motionUnit(mode: MotionMode): string {
 export function round(x: number, digits = 4): number {
   if (!Number.isFinite(x)) return 0;
   const m = 10 ** digits;
-  return Math.round(x * m) / m;
+  const v = x * m;
+  // Rust's f64::round is half away from zero; Math.round is half towards +∞.
+  return (v < 0 ? -Math.round(-v) : Math.round(v)) / m;
 }
 
 /** Text after `[Parsed_xxx_N @ 0x...] ` for a line from that filter. */
@@ -642,7 +644,7 @@ export function audioEnvelope(bytes: Uint8Array, samplesPerBucket: number): Audi
   const min: number[] = [];
   const max: number[] = [];
   const rms: number[] = [];
-  const q = (x: number) => Math.round(x * 1000) / 1000;
+  const q = (x: number) => round(x, 3);
   let lo = 32767;
   let hi = -32768;
   let sq = 0;

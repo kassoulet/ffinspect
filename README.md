@@ -120,11 +120,15 @@ The page is TypeScript (`web/src/app.ts`, `web/src/analyze.ts`); `npm run build`
 type-checks it with `tsc`, then emits `web/dist`. Asset URLs carry a content
 hash, so a redeployed page cannot load a cached module from an older build.
 
-`npm test` (after `npx playwright install chromium`) builds, runs the parser
-unit tests, then queues two samples in headless Chromium, previews and downloads
-a report, reopens it and compares GOP, scene and frame-size counts against the
-CLI's `--json` output when `CLI_JSON` is set. The CI `web` job runs the same
-suite on two generated clips, so it does not need the sample submodules.
+`npm test` (after `npx playwright install chromium`) builds, runs the parser and
+parity-comparator unit tests, then drives the page in headless Chromium. Besides
+previewing, downloading and reopening a report, it analyses the committed
+fixture pair in `web/test/fixtures/` and deep-compares the entire reduced
+payload with the CLI-generated JSON (`tool` versions, input path and thumbnail
+bytes aside; container duration/bitrate allow a 0.1% tolerance). When `CLI_JSON`
+is set, the same comparison runs against the CLI output for the queued samples.
+The CI `web` job runs the suite on two generated clips, so it does not need the
+sample submodules.
 
 Notes for maintenance: it uses the single-threaded `@ffmpeg/core` build (32 MB,
 loaded once), so no `SharedArrayBuffer` or COOP/COEP headers are needed and it
@@ -133,3 +137,6 @@ long files are best analysed with a start/duration window. ffprobe comes from
 the same core and writes with `-o` because its stdout is not exposed. Calling
 `-version` on `@ffmpeg/core` 0.12.10 disables per-filter log output for the rest
 of the session, so the page labels its FFmpeg 5.1.4 build instead of asking it.
+The analysis pass must leave ffmpeg's stats enabled: `-nostats` also suppresses
+the lines ffmpeg.wasm turns into `progress` events, leaving the queue row and
+progress bar frozen.

@@ -321,7 +321,8 @@ async function analyzeFile(file: File, opts: RunOptions, ui: Hooks): Promise<Rep
         `analyzing stream #${video.index} (${video.codec} ${video.width}×${video.height}, ${opts.mode} motion)`,
       );
       const args = [
-        "-hide_banner", "-nostdin", "-nostats", "-loglevel", "info", "-copyts",
+        // No `-nostats`: ffmpeg.wasm turns those lines into progress events.
+        "-hide_banner", "-nostdin", "-loglevel", "info", "-copyts",
         ...(seek != null ? ["-ss", seek.toFixed(6)] : []),
         ...(opts.duration != null
           ? ["-t", ((opts.start ?? 0) - (seek ?? 0) + opts.duration + 1).toFixed(6)]
@@ -485,6 +486,8 @@ interface QueueItem {
   state: QueueState;
   report: Report | null;
   url: string | null;
+  /** Fraction of the current analysis, or null when not running. */
+  progress: number | null;
   size: number;
   info: string;
   error: string;
@@ -575,6 +578,7 @@ function addFiles(fileList: FileList | null | undefined): void {
       state: "queued",
       report: null,
       url: null,
+      progress: null,
       size: 0,
       info: "",
       error: "",
@@ -588,16 +592,28 @@ function addFiles(fileList: FileList | null | undefined): void {
   render();
 }
 
+function stateLabel(item: QueueItem): string {
+  if (item.state === "running") {
+    return item.progress != null && item.progress > 0
+      ? `analysing… ${Math.round(item.progress * 100)}%`
+      : "analysing…";
+  }
+  if (item.state === "done") return "ready";
+  if (item.state === "failed") return "failed";
+  return "queued";
+}
+
+/** Update one row's label without rebuilding the whole queue. */
+function paintItemState(item: QueueItem): void {
+  const row = document.querySelector<HTMLElement>(`.item[data-id="${item.id}"]`);
+  if (!row) return;
+  const state = row.querySelector<HTMLElement>(".state");
+  if (state) state.textContent = stateLabel(item);
+}
+
 function itemRow(item: QueueItem): HTMLElement {
   const ready = item.state === "done";
-  const label =
-    item.state === "running"
-      ? "analysing…"
-      : ready
-        ? "ready"
-        : item.state === "failed"
-          ? "failed"
-          : "queued";
+  const label = stateLabel(item);
 
   const actions = el("div", { class: "rowactions" });
   if (ready) {
@@ -622,6 +638,7 @@ function itemRow(item: QueueItem): HTMLElement {
             item.state = "queued";
             item.error = "";
             item.info = "";
+            item.progress = null;
             render();
           },
         },
@@ -779,21 +796,31 @@ async function runQueue(): Promise<void> {
     item.state = "running";
     item.info = "";
     item.error = "";
+    item.progress = 0;
     render();
     const started = performance.now();
     const hooks: Hooks = {
       status: (msg) => status(`file ${n + 1} of ${todo.length} · ${msg}`),
-      progress: (f) => setProgress((n + f) / todo.length),
+      progress: (f) => {
+        // Thumbnail passes report their own fraction after the analysis hit 1;
+        // keep the furthest point so the row never runs backwards.
+        const frac = Math.min(1, Math.max(0, f));
+        item.progress = Math.max(item.progress ?? 0, frac);
+        setProgress((n + item.progress) / todo.length);
+        paintItemState(item);
+      },
     };
     try {
       const report = await analyzeFile(item.file, opts, hooks);
       if (!ui.items.includes(item)) continue;
       await finishItem(item, report);
+      item.progress = null;
       item.info = summaryLine(report, item.size, (performance.now() - started) / 1000);
       done++;
     } catch (e) {
       failed++;
       item.state = "failed";
+      item.progress = null;
       item.error = errMessage(e);
       item.info = fmtBytes(item.file.size);
     }
